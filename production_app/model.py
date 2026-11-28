@@ -62,14 +62,19 @@ def select(registry,name):
     if len({str(e['number']) for e in entries})!=len(entries):raise Stop('Дубли номеров у объекта '+name)
     if len({number(*p) for p,e in parsed})!=len(parsed):
         raise Stop('Дубли номеров с учётом подтверждённых опечаток у объекта '+name)
-    groups={(p[1],p[2]) for p,e in parsed}
-    if len(groups)!=1:
+    series={p[1] for p,e in parsed}
+    if len(series)!=1:
         detail='; '.join(f"строка {e['row']}: {e['number']}" for _,e in parsed)
-        raise Stop('КОНФЛИКТ СЕРИИ/ГОДА '+name+': '+detail+'. Исходный реестр не исправлен.')
-    series,year=next(iter(groups))
-    first=[e for p,e in parsed if p[0]==1]
-    if len(first)!=1:raise Stop('Нет единственного первого паспорта '+name)
-    start=first[0];last=max(parsed,key=lambda t:t[0][0])[1]
+        raise Stop('КОНФЛИКТ СЕРИИ '+name+': '+detail+'. Исходный реестр не исправлен.')
+    if len({p[0] for p,e in parsed})!=len(parsed):
+        raise Stop('Дубли порядковых номеров в разные годы у объекта '+name)
+    parsed.sort(key=lambda item:item[0][0])
+    for (previous,prev_entry),(current,entry) in zip(parsed,parsed[1:]):
+        if current[2]<previous[2]:
+            raise Stop(f"КОНФЛИКТ ГОДА {name}: строки {prev_entry['row']} ({prev_entry['number']}) и {entry['row']} ({entry['number']}).")
+    if parsed[0][0][0]!=1:raise Stop('Нет единственного первого паспорта '+name)
+    start=parsed[0][1]
+    (last_ordinal,last_series,last_year),last=parsed[-1]
     if not isinstance(start['date'],(date,datetime)):raise Stop('Не заполнена дата первого паспорта.')
     # Contract/object/cipher must remain identical within the selected series.
     cols=columns(registry);w=load_book(registry.path,values=True)
@@ -90,8 +95,18 @@ def select(registry,name):
                 raise Stop(f"КОНФЛИКТ РЕКВИЗИТОВ: {name}, строка {e['row']}; договор/заказчик/объект/шифр отличаются от первого паспорта.")
     finally:w.close()
     day=start['date'].date() if isinstance(start['date'],datetime) else start['date']
-    nxt=number(max(p[0] for p,e in parsed)+1,series,year)
+    nxt=number(last_ordinal+1,last_series,last_year)
     return Project(name,start['row'],start['number'],day,str(start['object']),last['row'],last['number'],nxt)
+
+def for_issue(project,day):
+    ordinal,series,last_year=parse_number(project.next_number)
+    if not 2000<=day.year<=2099:
+        raise Stop('Год выпуска должен быть в пределах 2000–2099.')
+    if day.year<int(last_year):
+        raise Stop('Для нового паспорта указан год раньше года последнего номера серии.')
+    if day.year==int(last_year):
+        return project
+    return replace(project,next_number=number(ordinal,series,str(day.year)))
 
 def validate_paths(cfg):
     registry=safe(cfg['registry']);documents=safe(cfg['documents']);output=safe(cfg['output'])

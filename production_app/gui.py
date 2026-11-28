@@ -110,6 +110,7 @@ class App:
         self.last_output_project=None
         self.preview_pdf=None
         self.first_reference=None  # read-only first issued passport, never copied as facts
+        self.numbering_project=None
         self.project=tk.StringVar();self.number=tk.StringVar();self.vom=tk.StringVar();self.new=tk.BooleanVar(value=True)
         self.shipment_rows=None;self.preliminary=None
         self.vom_summary=tk.StringVar(value='Строки ВОМ ещё не введены')
@@ -117,7 +118,7 @@ class App:
         self.vom_summary.trace_add('write',lambda *_:self.update_vom_kpis())
         self.source_number=tk.StringVar()
         self.shipment_date=tk.StringVar(value=date.today().strftime('%d.%m.%Y'))
-        self.shipment_date.trace_add('write',lambda *_:self.invalidate())
+        self.shipment_date.trace_add('write',self.shipment_date_changed)
         self.project.trace_add('write',lambda *_:self.inputs_changed())
         self.number.trace_add('write',lambda *_:self.inputs_changed())
         self.vom.trace_add('write',lambda *_:self.shipment_changed())
@@ -687,6 +688,7 @@ class App:
 
     def select_project(self,registry=None):
         if self.active:return
+        self.numbering_project=None
         self.invalidate();self.facts={};self.first_reference=None;self.number.set('')
         if self.vom.get() and getattr(self,'shipment_project',self.project.get())!=self.project.get():
             self.vom.set('')
@@ -699,6 +701,7 @@ class App:
             self.source_numbers['values']=list(self.numbers['values'])
             self.number.set(str(entries[0]['number']))
             p=model.select(r,name)
+            self.numbering_project=p
             self.source_number.set((self.cfg.get('source_passports') or {}).get(name,p.first_number))
             self.shipment_entry.configure(state='normal' if self.new.get() else 'disabled')
             if self.new.get():self.shipment_label.grid();self.shipment_entry.grid()
@@ -739,8 +742,11 @@ class App:
             except Stop as exc:
                 self.write('Автопоиск первого паспорта: '+str(exc)+
                            ' Шаблоны других объектов не подставляются.')
-            if self.new.get():self.numbers['values']=[p.next_number];self.number.set(p.next_number)
-            self.write(f'{name}: первый {p.first_number}; последний {p.last_number}; следующий {p.next_number}')
+            next_number=p.next_number
+            if self.new.get():
+                self.shipment_date_changed()
+                next_number=self.number.get() or next_number
+            self.write(f'{name}: первый {p.first_number}; последний {p.last_number}; следующий {next_number}')
             aliases=model.approved_legacy_aliases(name,entries)
             if aliases:
                 self.write('ВНИМАНИЕ: в реестре есть подтверждённые опечатки: '
@@ -764,11 +770,24 @@ class App:
             if self.first_reference['missing']:self.write('Нет форм выбранного образца: '+', '.join(self.first_reference['missing']))
         except Exception as exc:self.error(exc)
 
+    def shipment_day(self):
+        try:return datetime.strptime(self.shipment_date.get().strip(),'%d.%m.%Y').date()
+        except ValueError as exc:raise Stop('Дата окончания / отгрузки: введите ДД.ММ.ГГГГ.') from exc
+
+    def shipment_date_changed(self,*_):
+        self.invalidate()
+        project=self.numbering_project
+        if self.active or not self.new.get() or project is None:return
+        try:next_number=model.for_issue(project,self.shipment_day()).next_number
+        except Stop:next_number=project.next_number
+        self.numbers['values']=[next_number]
+        if self.number.get()!=next_number:self.number.set(next_number)
+
     def shipment_facts(self):
         facts=self.synchronized_facts() if hasattr(self,'synchronized_facts') else deepcopy(self.facts)
         if self.new.get() and hasattr(self,'shipment_date'):
-            try:chosen=datetime.strptime(self.shipment_date.get().strip(),'%d.%m.%Y').date()
-            except ValueError:raise Stop('Дата окончания / отгрузки: введите ДД.ММ.ГГГГ.')
+            chosen=self.shipment_day()
+            if self.numbering_project is not None:model.for_issue(self.numbering_project,chosen)
             facts['shipment_date']=chosen.isoformat()
         return facts
 

@@ -77,12 +77,12 @@ def resolve_registry_dates(cfg,project_name,passport_number,vom,new,*,day=None):
     baseline=sha(path)
     registry=read_registry(path)
     project=model.select(registry,project_name)
-    if new and passport_number!=project.next_number:
-        raise Stop('Изменился следующий номер паспорта.')
     if new:
         day=day or date.today()
         if type(day) is not date:
             raise Stop('Неверная дата нового паспорта.')
+        if passport_number!=model.for_issue(project,day).next_number:
+            raise Stop('Изменился следующий номер паспорта.')
         # The project manufacturing start is intentionally constant across
         # all passports; other inspection dates must still be NEW.
         approved_start=first_passport_start(registry,project)
@@ -107,7 +107,7 @@ def resolve_registry_dates(cfg,project_name,passport_number,vom,new,*,day=None):
             temporary=Path(temp)/'registry-copy.xlsx'
             copyfile(path,temporary)
             copied=read_registry(temporary)
-            selected=model.select(copied,project_name)
+            selected=model.for_issue(model.select(copied,project_name),day)
             with excel_session() as excel:
                 append_row(excel,temporary,copied,selected,vom,day)
             actual=read_registry(temporary)

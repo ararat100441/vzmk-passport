@@ -140,12 +140,17 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
         journal=unfinished[0];state=journal_read(journal)
         identity=' · '.join(str(state[k]) for k in ('project','number') if state.get(k))
         raise Stop('Есть незавершённая операция '+identity+' ('+state['phase']+'). Откройте «Восстановление»: '+str(journal))
-    r=read_registry(registry);p=model.select(r,project);profile=model.profile(cfg,project)
+    r=read_registry(registry);p=model.select(r,project)
     if amend and new:raise Stop('Добавление марок требует существующего паспорта.')
-    if new and number!=p.next_number:raise Stop('Следующий номер изменился: '+p.next_number)
+    if new:
+        chosen=date.fromisoformat(facts['shipment_date']) if facts.get('shipment_date') else None
+        issue_day=(chosen or date.today()) if facts.get('auto_registry_dates') else date.fromisoformat(facts['date'])
+        p=model.for_issue(p,issue_day)
+        if number!=p.next_number:raise Stop('Следующий номер изменился: '+p.next_number)
     if not new and number==p.first_number:raise Stop('Первый паспорт оформляется владельцем самостоятельно и не выпускается программой повторно.')
     existing=[e for e in r.projects[project] if e['number']==number]
     if new and existing or not new and len(existing)!=1:raise Stop('Дубль/не найден паспорт: '+number)
+    profile=model.profile(cfg,project)
     facts={**facts,'marks':[dict(row) for row in facts.get('marks',[])]}
     for row in facts['marks']:
         choice=cfg.get('geometry_choices',{}).get(project,{}).get(str(row['mark']))
@@ -261,8 +266,7 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
         # date. Current VIK/UZK/AKZ dates require valid formulas in the
         # private registry copy; don't copy historical control results.
         # The ending date is displayed for final confirmation.
-        chosen=date.fromisoformat(facts['shipment_date']) if new and facts.get('shipment_date') else None
-        resolved=resolve_registry_dates(cfg,project,number,v,new,day=chosen)
+        resolved=resolve_registry_dates(cfg,project,number,v,new,day=issue_day if new else None)
         facts={**facts,**resolved}
     variants=factual.validate(
         facts,v,project,number,cfg.get('training',False),
@@ -357,8 +361,11 @@ def _prepare(d):
     report('Excel проверяет строку реестра')
     with excel_session() as app:
         if d['new']:
+            day=date.fromisoformat(d['date'])
+            p=model.for_issue(p,day)
+            if d['number']!=p.next_number:raise Stop('Следующий номер изменился: '+p.next_number)
             start=(model.columns(r)['START_DATE'],date.fromisoformat(d['facts']['start_date']))
-            row,_=append_row(app,snapshot,r,p,v,date.fromisoformat(d['date']),fixed_start=start)
+            row,_=append_row(app,snapshot,r,p,v,day,fixed_start=start)
         else:
             row=next(e['row'] for e in r.projects[d['project']] if e['number']==d['number'])
             b=open_excel(app,snapshot)

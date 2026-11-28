@@ -117,6 +117,35 @@ class Safety(unittest.TestCase):
             with self.assertRaisesRegex(Stop,'КОНФЛИКТ СЕРИИ'):model.select(registry,'ТЭМПО 2')
             load.assert_not_called()
 
+    def test_continuous_numbering_across_years_keeps_series_and_first_passport(self):
+        registry,fields,book=self.tempo_registry_fixture()
+        entries=registry.projects.pop('ТЭМПО 1')[:9]
+        for n, entry in enumerate(entries, 1):
+            entry['number']=f'{n}/1/{2025 if n<=5 else 2026}'
+        registry.projects['DEV']=list(reversed(entries))
+        with patch.object(model,'columns',return_value={'CONTRACT':1,'CUSTOMER':2,'OBJECT':3,'CIPHER':4}),patch.object(model,'load_book',return_value=book):
+            project=model.select(registry,'DEV')
+            self.assertEqual((project.first_number,project.last_number,project.next_number),
+                             ('1/1/2025','9/1/2026','10/1/2026'))
+            self.assertEqual(model.for_issue(project,datetime(2027,1,1).date()).next_number,'10/1/2027')
+            with self.assertRaisesRegex(Stop,'год раньше'):
+                model.for_issue(project,datetime(2025,12,31).date())
+            fields[entries[-1]['row']][4]='OTHER-KMD'
+            with self.assertRaisesRegex(Stop,'КОНФЛИКТ РЕКВИЗИТОВ'):
+                model.select(registry,'DEV')
+
+    def test_cross_year_reset_and_year_regression_still_stop(self):
+        for codes, error in (
+            (('1/2025','2/2025','2/2026'),'Дубли порядковых номеров'),
+            (('1/2025','2/2026','3/2025'),'КОНФЛИКТ ГОДА'),
+            (('1/2025','2/2/2026'),'КОНФЛИКТ СЕРИИ'),
+        ):
+            registry=SimpleNamespace(projects={'DEV':[
+                {'number':code,'row':row} for row,code in enumerate(codes,2)
+            ]})
+            with self.subTest(codes=codes),self.assertRaisesRegex(Stop,error):
+                model.select(registry,'DEV')
+
     def test_training_cannot_target_real_registry(self):
         registry=self.root/'ВЗМК.xlsx';registry.write_bytes(b'original')
         with self.assertRaises((Stop,FileNotFoundError)):core.training_guard({'training':True,'registry':str(registry),'output':str(self.root)})

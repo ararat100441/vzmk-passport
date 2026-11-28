@@ -206,6 +206,10 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
     ensure_open(cfg,project)
     if pending(registry):raise Stop('Есть незавершённая запись. Сначала выполните восстановление.')
     reg=model.read_registry(registry);selected=model.select(reg,project)
+    shipment_date=(facts or {}).get('shipment_date')
+    if new and shipment_date:
+        chosen=date.fromisoformat(shipment_date)
+        selected=model.for_issue(selected,chosen)
     if new and number!=selected.next_number:raise Stop('Следующий номер изменился: '+selected.next_number)
     model.parse_number(number)
     v=model.visible_vom(safe(vom));profile=model.profile(cfg,project)
@@ -220,9 +224,8 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
         choice=cfg.get('geometry_choices',{}).get(project,{}).get(item['mark'])
         if choice:item['standard']=choice
     dates=_dates(reg,selected,number,new)
-    if new and (facts or {}).get('shipment_date'):
+    if new and shipment_date:
         from .registry_dates import resolve_registry_dates
-        chosen=date.fromisoformat(facts['shipment_date'])
         resolved=resolve_registry_dates(cfg,project,number,v,True,day=chosen)
         dates={k:date.fromisoformat(resolved[k]) for k in ('start_date','date','vik_date','uzk_date','akz_date')}
     dates['akz_variants']=sorted({r['akz'] for r in rows if r['akz'] is not None})
