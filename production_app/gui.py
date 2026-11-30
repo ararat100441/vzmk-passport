@@ -514,17 +514,12 @@ class App:
             try:new=datetime.strptime(day.get().strip(),'%d.%m.%Y').date()
             except ValueError:
                 self.error('Укажите новую дату в формате ДД.ММ.ГГГГ.',parent=window);return
-            keep=False
-            if new.year!=old.year:
-                keep=messagebox.askyesno('Изменился календарный год',
-                    f'Новая дата {new:%d.%m.%Y}. Сохранить исходный номер {number}?',parent=window)
-                if not keep:return
-            try:checked_day(new.isoformat(),old,keep_number=keep)
+            try:checked_day(new.isoformat(),old)
             except Stop as exc:
                 self.error(exc,parent=window);return
             window.destroy();self.invalidate()
             self.run('check-date',{'cfg':self.cfg,'project':project,'number':number,
-                                   'new_date':new.isoformat(),'keep_number':keep},self.date_checked)
+                                   'new_date':new.isoformat()},self.date_checked)
 
         ttk.Button(buttons,text='Подтвердить',command=begin).pack(side='left',padx=4)
         ttk.Button(buttons,text='Отмена',command=window.destroy).pack(side='left',padx=4)
@@ -1680,8 +1675,12 @@ class App:
             self.error(exc);return
         if d.get('date_change'):
             old=d['date_change']['old_date']
+            changes=''.join(f"\n{label} {d['date_change']['old_dates'][key]} → {d['facts'][key]}"
+                for key,label in (('vik_date','ВИК'),('uzk_date','УЗК'),('akz_date','АКЗ'))
+                if d['date_change']['old_dates'][key]!=d['facts'][key])
             if messagebox.askyesno('Подтверждение изменения даты',
                 f"Паспорт №{d['number']}. Изменить дату {old} на {d['date']}?\n"
+                f'Номер паспорта сохраняется.{changes}\n'
                 'Исходный комплект сохраняется в архиве. Остатки УЗК и состав отгрузки сохраняются.',
                 parent=self.root):
                 self.issue()

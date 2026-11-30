@@ -3,26 +3,25 @@ import re
 from datetime import date,datetime
 from pathlib import Path
 from shutil import copyfile
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from uuid import uuid4
 from zipfile import ZipFile
 
 from . import model
-from .storage import Stop,digest,local_root,pins,read,safe,save
+from .storage import Stop,digest,local_root,pins,read,safe,save,sha
 
 
-def checked_day(value,current,*,keep_number=False):
+def checked_day(value,current):
     try:proposed=date.fromisoformat(value)
     except (TypeError,ValueError) as exc:
         raise Stop('Укажите действительную новую дату паспорта.') from exc
     if not 2000<=proposed.year<=2099 or proposed==current:
         raise Stop('Укажите другую дату паспорта в пределах 2000–2099 годов.')
-    if proposed.year!=current.year and keep_number is not True:
-        raise Stop('Переход на другой календарный год требует решения владельца о сохранении номера.')
     return proposed
 
 
-def plan(cfg,project,number,new_date,keep_number=False):
+def plan(cfg,project,number,new_date):
     from passport_app.excel import load_book
     from . import core
     from .amendment import original_shipment
@@ -43,7 +42,7 @@ def plan(cfg,project,number,new_date,keep_number=False):
     try: dates=row_dates(book,reg,entry['row'])
     finally:book.close()
     old=date.fromisoformat(dates['date'])
-    proposed=checked_day(new_date,old,keep_number=keep_number)
+    proposed=checked_day(new_date,old)
     if proposed<date.fromisoformat(dates['start_date']):
         raise Stop('Новая дата раньше начала изготовления.')
     if any(facts.get(k)!=v for k,v in dates.items()):
@@ -75,7 +74,8 @@ def plan(cfg,project,number,new_date,keep_number=False):
             any(hashes[str(previous/name)]!=h for name,h in documents.items()) or
             any(hashes[p]!=h for p,h in history.items())):
         raise Stop('Данные исходного выпуска изменились во время чтения.')
-    new_facts={**facts,'date':proposed.isoformat()}
+    new_dates=recalculate_registry_dates(registry,reg,entry['row'],proposed,dates)
+    new_facts={**facts,**new_dates}
     if 'shipment_date' in facts:new_facts['shipment_date']=proposed.isoformat()
     token=uuid4().hex
     run=local_root()/'jobs'/token;run.mkdir(parents=True,exist_ok=False)
@@ -86,7 +86,7 @@ def plan(cfg,project,number,new_date,keep_number=False):
        'accounting':{'catalog':str(catalog),'uzk':str(uzk),'quantities':{},'controls':{},'refunds':{},
                      'final_quantities':quantities,'history_fingerprints':history},
        'amendment':{'documents':documents,'quantities':quantities},'uzk_required':uzk_required,
-       'date_change':{'old_date':old.isoformat(),'previous_target':str(previous),'outputs':outputs}}
+       'date_change':{'old_date':old.isoformat(),'old_dates':dates,'previous_target':str(previous),'outputs':outputs}}
     d['seal']=digest(d);save(run/'plan.json',d)
     return {'status':'PASS','plan':str(run/'plan.json'),'data':d}
 
@@ -114,57 +114,119 @@ def _date_text(element,start,replacement):
     if cursor<end:raise Stop('Неполное поле даты Word.')
 
 
-def _word(source,target,role,number,old,new):
+def _tagged_date(doc,tag,old,new):
+    from docx.oxml.ns import qn
+    from .highlighted_reference import _plain
+    count=0
+    for node in doc.element.body.iter(qn('w:sdt')):
+        key=node.find(qn('w:sdtPr')+'/'+qn('w:tag'))
+        if key is None or key.get(qn('w:val'))!=tag:continue
+        content=node.find(qn('w:sdtContent'))
+        if content is None or _plain(content).strip()!=old:
+            raise Stop('Не подтверждена исходная дата в поле '+tag+'.')
+        _date_text(content,_plain(content).index(old),new)
+        picker=node.find(qn('w:sdtPr')+'/'+qn('w:date'))
+        if picker is not None and picker.get(qn('w:fullDate')):
+            stamp=picker.get(qn('w:fullDate'))
+            old_iso=datetime.strptime(old,'%d.%m.%Y').date().isoformat()
+            if stamp[:10]!=old_iso:raise Stop('Не совпала сохранённая дата поля '+tag+'.')
+            picker.set(qn('w:fullDate'),datetime.strptime(new,'%d.%m.%Y').date().isoformat()+stamp[10:])
+        count+=1
+    return count
+
+
+def _replace_date_fields(element,pattern,old,new):
+    from .highlighted_reference import _plain
+    matches=list(re.finditer(pattern,_plain(element)))
+    for match in matches:
+        if match['day']!=old:raise Stop('Не совпала дата в выпущенной форме: '+match[0]+'.')
+        _date_text(element,match.start('day'),new)
+    return len(matches)
+
+
+def _quality_references(paragraph,number,dates):
+    kind={'vik_date':r'Акт ВИК','uzk_date':r'Акт УЗК',
+          'akz_date':r'Сертификат качества (?:антикоррозийной обработки|АКЗ)'}
+    counter={}
+    for key,(old,new) in dates.items():
+        if key not in kind:continue
+        suffix={'vik_date':r'(?:-1)?','uzk_date':'',
+                'akz_date':r'(?:-[1-3]| \(вариант [1-3]\))?'}[key]
+        pattern=(kind[key]+r' №\s*'+re.escape(number)+suffix+
+                 r'\s+от\s+(?P<day>\d{2}\.\d{2}\.20\d{2})(?!\d)')
+        counter[key]=_replace_date_fields(paragraph,pattern,old,new)
+    return counter
+
+
+def _word(source,target,role,number,dates):
     from docx import Document
     from docx.oxml.ns import qn
-    from .highlighted_reference import (_save_preserving_parts,_plain,
+    from .highlighted_reference import (_save_preserving_parts,_plain,_phosphorit_uzk_layout,
                                         supports_uzk_first,supports_vik_first)
     from .office import UZK_SUMMARY_TITLE
     from .quality_from_first import _one_highlighted_cell,EXACT_DATE
     doc=Document(source)
-    tagged=[]
-    for node in doc.element.body.iter(qn('w:sdt')):
-        key=node.find(qn('w:sdtPr')+'/'+qn('w:tag'))
-        if key is not None and key.get(qn('w:val'))=='END_DATE':
-            content=node.find(qn('w:sdtContent'))
-            if content is None or _plain(content).strip()!=old:
-                raise Stop('Не подтверждена исходная дата в поле END_DATE.')
-            tagged.append(content)
-    if tagged:
-        for item in tagged:
-            text=_plain(item);start=text.index(old)
-            _date_text(item,start,new)
-    elif role=='quality' and len(doc.tables)>=2 and len(doc.tables[0].rows)>=54:
+    old,new=dates['date']
+    vik=role=='vik' and supports_vik_first(source)
+    uzk=role=='uzk' and supports_uzk_first(source)
+    exact_quality=role=='quality' and len(doc.tables)>=2 and len(doc.tables[0].rows)>=54
+    found_end=_tagged_date(doc,'END_DATE',old,new)
+    known={'quality':'Документ о качестве','uzk':UZK_SUMMARY_TITLE,'vik':'Акты визуального и измерительного контроля'}
+    first=doc.paragraphs[0] if doc.paragraphs else None
+    standard=first is not None and first.text.startswith(known[role]+' № ')
+    if exact_quality:
         number_run=_one_highlighted_cell(doc.tables[0],1,9,re.escape(number))
         if number_run.text.strip()!=number:raise Stop('Номер документа о качестве не совпал.')
         for table,row,column in ((doc.tables[0],18,8),(doc.tables[1],4,0)):
             run=_one_highlighted_cell(table,row,column,EXACT_DATE)
             if run.text.strip()!=old:raise Stop('Дата документа о качестве не совпала с исходным выпуском.')
             run.text=run.text.replace(old,new,1)
-    else:
-        known={'quality':'Документ о качестве','uzk':UZK_SUMMARY_TITLE,'vik':'Акты визуального и измерительного контроля'}
-        first=doc.paragraphs[0] if doc.paragraphs else None
-        if first is not None and first.text.startswith(known[role]+' № '):
-            start,_=_heading_date_span(first.text,number,old)
-            _date_text(first._p,start,new)
-        elif ((role=='vik' and supports_vik_first(source)) or (role=='uzk' and supports_uzk_first(source))):
-            copyfile(source,target);return
-        else:
-            raise Stop('Не подтверждена структура дат в форме '+role+'.')
+        for row in (50,53):
+            p=doc.tables[0].rows[row].cells[0].paragraphs[0]._p
+            refs=_quality_references(p,number,dates)
+            if (refs.get('vik_date')!=2 or not refs.get('akz_date') or
+                    ('Акт УЗК №' in _plain(p) and refs.get('uzk_date')!=1)):
+                raise Stop('Не подтверждены даты ссылок на акты в документе о качестве.')
+    elif standard and not found_end:
+        start,_=_heading_date_span(first.text,number,old)
+        _date_text(first._p,start,new)
+    elif not (found_end or vik or uzk or standard):
+        raise Stop('Не подтверждена структура дат в форме '+role+'.')
+    if role=='quality' and not exact_quality:
+        for p in doc.element.body.iter(qn('w:p')):
+            _quality_references(p,number,dates)
+    for key,(previous,updated) in dates.items():
+        if key=='date' or previous==updated:continue
+        count=_tagged_date(doc,key.upper(),previous,updated)
+        if vik and key=='vik_date' and count!=2:
+            raise Stop('Не подтверждены обе даты ВИК.')
+        if uzk and key=='uzk_date':
+            heading,=[p for p in doc.paragraphs if p.text.startswith('Акт № ') and ' от ' in p.text]
+            start,_=_heading_date_span(heading.text,number,previous)
+            _date_text(heading._p,start,updated)
+            for row in doc.tables[0].rows[4 if _phosphorit_uzk_layout(doc) else 5:]:
+                cell=row.cells[4]._tc
+                text=_plain(cell)
+                if text.strip()!=previous:raise Stop('Не подтверждена дата строки акта УЗК.')
+                _date_text(cell,text.index(previous),updated)
+        elif key==role+'_date' and not count:
+            label={'vik':'ВИК','uzk':'УЗК'}[role]
+            pattern=r'^'+label+r':\s*(?P<day>\d{2}\.\d{2}\.20\d{2})\s*$'
+            if sum(_replace_date_fields(p,pattern,previous,updated)
+                   for p in doc.element.body.iter(qn('w:p')))!=1:
+                raise Stop('Не найдено единственное поле даты '+label+'.')
+    if (vik or uzk) and all(a==b for key,(a,b) in dates.items() if key!='date') and not found_end:
+        copyfile(source,target);return
     _save_preserving_parts(doc,source,target)
 
 
-def _appendix(source,target,number,old_date,new_date,object_name):
+def _xlsx_text(source,target,coordinate,update):
     from lxml import etree
-    from passport_app.appendix import inspect_template
-    from openpyxl import load_workbook
-    layout,header,_=inspect_template(source,SimpleNamespace(
-        first_number=number,first_date=old_date,object_name=object_name))
     x='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
     with ZipFile(source) as original:
         [part]=[n for n in original.namelist() if re.fullmatch(r'xl/worksheets/sheet\d+\.xml',n)]
         sheet=etree.fromstring(original.read(part))
-        [cell]=[c for c in sheet.iter(x+'c') if c.get('r')==header]
+        [cell]=[c for c in sheet.iter(x+'c') if c.get('r')==coordinate]
         if cell.get('t')=='s':
             index=cell.findtext(x+'v')
             if sum(c.get('t')=='s' and c.findtext(x+'v')==index for c in sheet.iter(x+'c'))!=1:
@@ -174,12 +236,21 @@ def _appendix(source,target,number,old_date,new_date,object_name):
             element=root.findall(x+'si')[int(index)]
         elif cell.get('t')=='inlineStr':
             root=sheet;element=cell.find(x+'is')
-        else:raise Stop('Не определена текстовая шапка Приложения №1.')
+        else:raise Stop('Не определена текстовая шапка '+source.name+'.')
         [node]=list(element.iter(x+'t'))
-        node.text=changed_heading(node.text,number,old_date.strftime('%d.%m.%Y'),new_date.strftime('%d.%m.%Y'))
+        node.text=update(node.text)
         with ZipFile(target,'x') as copy:
             for item in original.infolist():
                 copy.writestr(item,etree.tostring(root) if item.filename==part else original.read(item.filename))
+
+
+def _appendix(source,target,number,old_date,new_date,object_name):
+    from passport_app.appendix import inspect_template
+    from openpyxl import load_workbook
+    layout,header,_=inspect_template(source,SimpleNamespace(
+        first_number=number,first_date=old_date,object_name=object_name))
+    _xlsx_text(source,target,header,lambda text:changed_heading(
+        text,number,old_date.strftime('%d.%m.%Y'),new_date.strftime('%d.%m.%Y')))
     inspect_template(target,SimpleNamespace(first_number=number,first_date=new_date,object_name=object_name))
     before=load_workbook(source,read_only=True);after=load_workbook(target,read_only=True)
     try:
@@ -190,8 +261,62 @@ def _appendix(source,target,number,old_date,new_date,object_name):
     finally:before.close();after.close()
 
 
+def _akz_numeric(source,target,number,old,new,coats):
+    from passport_app.excel import excel_session,open_excel,load_book
+    copyfile(source,target)
+    with excel_session() as app:
+        book=open_excel(app,target)
+        try:
+            sheet=book.Worksheets(1)
+            cell=sheet.Range('H4')
+            epoch=date(1904,1,1) if book.Date1904 else date(1899,12,30)
+            if str(sheet.Range('E4').Value2).strip()!=number+' от' or cell.HasFormula or cell.Value2!=(old-epoch).days:
+                raise Stop('АКЗ: номер или дата исходного акта не совпали.')
+            cell.Value2=(new-epoch).days
+            app.CalculateFullRebuild()
+            book.Save()
+        finally:
+            cell=sheet=None
+            book.Close(SaveChanges=False)
+    columns={1:('E',),2:('E','I'),3:('E','H','J')}[coats]
+    derived={'H4','I8','D49',*(col+row for col in columns for row in ('22','30'))}
+    before=load_book(source,values=True);after=load_book(target,values=True)
+    try:
+        for a,b in zip(before.worksheets[0].rows,after.worksheets[0].rows,strict=True):
+            for ca,cb in zip(a,b,strict=True):
+                if ca.value!=cb.value and getattr(ca,'coordinate',None) not in derived:
+                    raise Stop('АКЗ: изменилась независимая ячейка '+str(ca.coordinate)+'.')
+        if after.worksheets[0]['H4'].value.date()!=new:
+            raise Stop('АКЗ: не подтверждена пересчитанная дата акта.')
+    finally:before.close();after.close()
+
+
+def _akz(source,target,role,number,old,new):
+    from .akz_from_first import TITLE,act_number,is_first_akz,reference_coats
+    actual=act_number(number,int(role[-1]))
+    if role.startswith('akz_appendix'):
+        def heading(text):
+            title=TITLE.fullmatch(text)
+            if title and title.group(1)==title.group(2)==actual:
+                return changed_heading(text,actual,old,new)
+            if text.startswith('Приложение к АКЗ № '):return changed_heading(text,number,old,new)
+            raise Stop('АКЗ: не подтверждена шапка приложения.')
+        _xlsx_text(source,target,'A1',heading)
+    elif is_first_akz(source):
+        _akz_numeric(source,target,actual,datetime.strptime(old,'%d.%m.%Y').date(),
+                     datetime.strptime(new,'%d.%m.%Y').date(),reference_coats(source))
+    else:
+        def heading(text):
+            if not text.startswith('Акт АКЗ № '):raise Stop('АКЗ: не подтверждена шапка акта.')
+            return changed_heading(text,number,old,new)
+        _xlsx_text(source,target,'A1',heading)
+
+
 def prepare_documents(d,outputs,object_name):
-    correction=d['date_change']; old=date.fromisoformat(correction['old_date']);new=date.fromisoformat(d['date'])
+    correction=d['date_change']
+    old=date.fromisoformat(correction['old_date']);new=date.fromisoformat(d['date'])
+    dates={key:tuple(date.fromisoformat(value).strftime('%d.%m.%Y') for value in (before,d['facts'][key]))
+           for key,before in correction['old_dates'].items() if key!='start_date'}
     result=[]
     for item in correction['outputs']:
         role=item['role'];source=Path(item['path']);target=outputs/source.name
@@ -201,7 +326,9 @@ def prepare_documents(d,outputs,object_name):
         if role=='appendix':
             _appendix(source,target,d['number'],old,new,object_name)
         elif source.suffix=='.docx':
-            _word(source,target,role,d['number'],old.strftime('%d.%m.%Y'),new.strftime('%d.%m.%Y'))
+            _word(source,target,role,d['number'],dates)
+        elif role.startswith('akz') and dates['akz_date'][0]!=dates['akz_date'][1]:
+            _akz(source,target,role,d['number'],*dates['akz_date'])
         else:copyfile(source,target)
         result.append({'role':role,'path':str(target)})
     return result
@@ -217,13 +344,31 @@ def write_registry_date(excel,book,registry,row,new_day):
     epoch=date(1904,1,1) if book.Date1904 else date(1899,12,30)
     cell.Value2=(date.fromisoformat(new_day)-epoch).days
     excel.CalculateFullRebuild()
-    for item,original in zip(control,independent):
-        if item.Value2!=original:
-            if not item.HasFormula:raise Stop('Изменилась независимая дата реестра.')
-            # Pin the recorded control date if it had been derived from the old shipment date.
-            item.Value2=original
-    excel.CalculateFullRebuild()
-    if [item.Value2 for item in control]!=independent:raise Stop('Не сохранены исходные даты реестра.')
+    if control[0].Value2!=independent[0]:raise Stop('Изменилась дата начала изготовления.')
+    if any(item.Value2!=original and not item.HasFormula for item,original in zip(control[1:],independent[1:])):
+        raise Stop('Изменилась независимая дата реестра.')
+
+
+def recalculate_registry_dates(source,registry,row,proposed,before):
+    from passport_app.excel import excel_session,open_excel,load_book
+    from .registry_dates import row_dates
+    with TemporaryDirectory(prefix='vzmk-passport-date-') as tmp:
+        candidate=Path(tmp)/'registry.xlsx'
+        copyfile(source,candidate)
+        if sha(candidate)!=registry.digest:raise Stop('Реестр изменился до пересчёта дат.')
+        with excel_session() as app:
+            book=open_excel(app,candidate)
+            try:
+                write_registry_date(app,book,registry,row,proposed.isoformat())
+                book.Save()
+            finally:book.Close(SaveChanges=False)
+        b=load_book(candidate,values=True)
+        try:dates=row_dates(b,registry,row)
+        finally:b.close()
+    if sha(source)!=registry.digest:raise Stop('Реестр изменился во время пересчёта дат.')
+    if dates['start_date']!=before['start_date'] or dates['date']!=proposed.isoformat():
+        raise Stop('Не подтверждены даты начала изготовления и паспорта.')
+    return dates
 
 
 def catalog_candidate(d,source,target,appendix):

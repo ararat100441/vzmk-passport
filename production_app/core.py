@@ -421,7 +421,7 @@ def verify_registry(original,after,project,number,vom,expected_date=None,*,amend
         else:
             from .registry_dates import MAP,row_dates
             cols=model.columns(r0)
-            editable={cols[name] for name in MAP.values()}
+            editable={cols[MAP['date']]}
             cached=load_book(after,values=True)
             try:
                 if row_dates(cached,r1,e['row'])!={key:date_facts[key] for key in MAP}:
