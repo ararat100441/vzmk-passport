@@ -117,8 +117,8 @@ class AutomaticActs(unittest.TestCase):
         for item in data:
             for field in ('welders','conclusion','defects','basis','date'):
                 self.assertNotIn(field,item)
-            self.assertIn('толщина',joint_text(item))
-            self.assertIn('длина контроля',joint_text(item))
+            dimensions='L='+item['length_mm'].replace('.',',')+'х'+item['thickness_mm'].replace('.',',')+' мм'
+            self.assertEqual(joint_text(item),'Профиль '+item['profile']+'; '+'/'.join(item['segments'])+'; '+dimensions)
 
     def test_missing_accepted_profile_source_refused(self):
         empty=self.dir/'EmptyForms'

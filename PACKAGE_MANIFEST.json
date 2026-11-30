@@ -1,6 +1,6 @@
 {
-  "sha256": "62264b373ce2581b3976e00574b98a959ad5abccb3af2f12e7e8d9925da3bca9",
-  "path": "C:\\VZMK-Passport-DEV-STABILITY-20261127\\stability-cross-year-20261128\\VZMK-Passport-1.0.0.exe",
+  "sha256": "e28d7d7f30b03be7a9d9ec35ec2045dc99bc278fa1e7af6df17cc74c08c54114",
+  "path": "C:\\VZMK-Passport-DEV-STABILITY-20261127\\stability-uzk-act-format-20261130\\VZMK-Passport-1.0.0.exe",
   "python": "3.12.7 (tags/v3.12.7:0b05ead, Oct  1 2024, 03:06:41) [MSC v.1941 64 bit (AMD64)]",
   "packages": {
     "altgraph": "0.17.5",
@@ -1006,7 +1006,7 @@
     "_internal/api-ms-win-crt-string-l1-1-0.dll": "fcf12466cc12fd3b73611fc0763a5a1f9d44e90349513c34a0c83b0f36421793",
     "_internal/api-ms-win-crt-time-l1-1-0.dll": "886e57c4a6adb299b38f02945369f590a67da4e79a798359fc60aaa067212d7c",
     "_internal/api-ms-win-crt-utility-l1-1-0.dll": "5f8f26b216ade615b67a41f6fbbb910972fc6153315a65bb8f09912be50215b1",
-    "_internal/base_library.zip": "4dd45999ab640adf743a4854eb5e2618838557961f7e8500ef7a7c87de4b24a4",
+    "_internal/base_library.zip": "8bfe78a2273ea61fea62d7611d70d566ef8c3a854fee019f52c6bd9b6fb2ab75",
     "_internal/charset_normalizer/cd.cp312-win_amd64.pyd": "2bdbc0805f85565d76f8d6166e451bfafa6d5490b06b36c9f423cd0102b4f149",
     "_internal/charset_normalizer/md.cp312-win_amd64.pyd": "b08be5d29125f39a92e22d0abe4b9160753f7a790fffd07258319a8e16394afa",
     "_internal/docx/py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -1081,7 +1081,7 @@
     "_internal/production_app/akz_presets.py": "ce92c8064fd60f3066da28e69177a940d5569911c57d2498fc96968fe93ce729",
     "_internal/production_app/akz_ui.py": "a043e399432c4ce2b471100e1ef20a4d2c561576a8b8001fcaa1e5d4d94cbb82",
     "_internal/production_app/amendment.py": "63b4ff6cadc828c3ef32f6740df2da4a68e02da4c8fdec24dad8fb6bfa0b24da",
-    "_internal/production_app/automatic_acts.py": "a3bca45389beeb74a081b44564fdf915ba21a6ebfd40c178e2885e6a32f7ef8d",
+    "_internal/production_app/automatic_acts.py": "0c3c48358ec435b74500c9d5c87d71a1f4a944c21c6d1f8826e1df949c320a2f",
     "_internal/production_app/catalog_assignments.py": "f2d972076b23390f8c31878f59fd63e89bc7cb2e060c0a93eb2e7e1f1c1a2df0",
     "_internal/production_app/catalog_ledger.py": "ae796fd5bbb02b87d7566e11708eab321c76c5636ce2342578fef48f17930f08",
     "_internal/production_app/compensation.py": "562cf0670377d5543d5c5d4de7c650c902356ac65f7e8c84041e0e069b1f686f",
@@ -1097,12 +1097,12 @@
     "_internal/production_app/first_passport.py": "a3dd6211a760d2a20792069380b936ab443f997204c0403994ef53a28d4bd45e",
     "_internal/production_app/geometry_selection.py": "97f185d4d48369b579bc9b5d894edb109dc8099f5c6904f79db6591ada25708a",
     "_internal/production_app/gui.py": "2b06719e3cf462692d2c0954ec9867e41c9d0d0073781ee99023a15f7ff6ff58",
-    "_internal/production_app/highlighted_reference.py": "373eea9045619467ca5a61a61cd6f952ed7aabd858ff9f663d80162b2053fe83",
+    "_internal/production_app/highlighted_reference.py": "46c5e5e7d0f3373eccfcf94db0b5ad68538a9ef8bb6927d1910dc0daf2021ec5",
     "_internal/production_app/history_binding.py": "d45326cbbf9d411ce6a53e4ee4bf6658f8b25281ab98542407683430db4ce543",
     "_internal/production_app/measurement_ranges.py": "6f065a4e6a94adb65cdd54453f3c31300aade9108a499b5daf31532253fa02fe",
     "_internal/production_app/model.py": "4ed07c8f2ba189d96e49c1c0f1b301600e75b54918348d4d06b004809b0ec3f6",
-    "_internal/production_app/native_acts.py": "1f7f75b8a2d5e7d520700d768bcb517f5b4e30d3df856ee4596e5c2a54fca131",
-    "_internal/production_app/office.py": "4a178da005fe16bd2e07bbe85d286bd691f5ab8a97cdb1818f530097525c6f0a",
+    "_internal/production_app/native_acts.py": "89473ae468d5100861e287ded18bcfe6152e7883a9abfdfa64319364453870da",
+    "_internal/production_app/office.py": "3915fac57439129716a89a72c9a87fde792732e02c30a5462748efade6635361",
     "_internal/production_app/owner_control.py": "062c37067e5a346204836d01f9f391cfd14d7ad47f917b4d05fbc8ad26895636",
     "_internal/production_app/path_config.py": "12328436f9fd906093a35b7e5c19493393dbcd8b240693648eaaab66e9e563b7",
     "_internal/production_app/prepared_forms.py": "ef6859d69c29a48bbcec16be1a0a3dc5314f35e7ee755a4cad5832eff401c5a8",
@@ -1198,7 +1198,7 @@
     "_internal/win32/win32security.pyd": "9bb816a7a8e9f71dd3c2564c632d10d6563b75c0e03c15115235523ce4d19278",
     "_internal/win32/win32trace.pyd": "3dd640518a4fb1084cfc38a0e312b87ff1b0b0a74535e320bb9936441b9ed8ca",
     "_internal/zlib1.dll": "84cc14c704067bffd2b4dd411abe752eb492431814cf9ac13417d061a3db0ec3",
-    "BUILD_INPUTS.json": "29b00c7313b69c451d2e553c8245e9f9d42ade842edd43dfe4930837eb9a0038",
+    "BUILD_INPUTS.json": "9358e78077f43eab6c5b1e22fdff438d258d91a71bfe6b93a2910a3fde4a7364",
     "Templates/Гараж Казахстан/akz0.xlsx": "dcb8b20e6cd240b800c1b344fb13910b1e9b5213b392ae877ac7b9c967d1eca5",
     "Templates/Гараж Казахстан/akz_appendix0.xlsx": "920d057462abbe0505d08ea7dc08b38cd7a8da7c5dd707407b9b87ce76c6d3aa",
     "Templates/Гараж Казахстан/first_appendix.xlsx": "65bda240aa5b250e978b54844f6d74bff00bb13d62a7db4c26d6ca9c022ae4a0",
@@ -1207,6 +1207,6 @@
     "Templates/Гараж Казахстан/УЗК.docx": "b4446ea6ced24833107132e01ffbb04ea9922a4d0d6ba48d1115c4c58c3728f0",
     "Templates/Профили.xlsx": "7b420f6dead96408680a64d220c83e8980aeec1c38635e35b2e4723a98e3831b",
     "Templates/Фосфорит 80 тн/1_2026 - akz0.xlsx": "badabb737bd6b30040a664e717d941982283f8e99859070ad19a2ce3709e0a91",
-    "VZMK-Passport-1.0.0.exe": "62264b373ce2581b3976e00574b98a959ad5abccb3af2f12e7e8d9925da3bca9"
+    "VZMK-Passport-1.0.0.exe": "e28d7d7f30b03be7a9d9ec35ec2045dc99bc278fa1e7af6df17cc74c08c54114"
   }
 }

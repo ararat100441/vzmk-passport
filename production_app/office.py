@@ -120,7 +120,7 @@ from .model import filename,columns
 from .word_controls import fill_word_controls
 from .facts import validate_layer_ranges,validate_dry_averages,validate_layer_details
 from .real_forms import values_for_documents,validate_uzk_details,UZK_HEADERS,uzk_details_to_table
-from .automatic_acts import ordered_vik_names,joint_text,control_group_note
+from .automatic_acts import ordered_vik_names,joint_text
 
 ROLES={'appendix':'.xlsx','vik':'.docx','uzk':'.docx','quality':'.docx'}
 TOKEN=re.compile(r'\{\{[A-Z_0-9]+\}\}')
@@ -557,15 +557,11 @@ def document_values(registry,row,vom,facts):
     values['VIK_PROCESS_NUMBER']=facts['number']+'-1'
     values['VIK_MARKS']='; '.join(ordered_vik_names(vom))
     values['UZK_DESIGN']='; '.join(
-        row['mark']+': '+_uzk_geometry_text(row)
+        row['mark']+': '+joint_text(row)
         for row in facts.get('uzk_design',[])
     )
     values.update(values_for_documents(facts,{c['variant'] for c in facts['climates']}))
     return values
-
-
-def _uzk_geometry_text(record):
-    return joint_text(record)+control_group_note(record)
 
 
 def render(profile,project,registry,row,vom,facts,folder,training=False):
@@ -774,7 +770,7 @@ def render(profile,project,registry,row,vom,facts,folder,training=False):
                         if facts.get('uzk_design') and 'UZK_DESIGN' not in template_tokens | bound_controls:
                             geometry={}
                             for record in facts['uzk_design']:
-                                geometry.setdefault(record['mark'],[]).append(_uzk_geometry_text(record))
+                                geometry.setdefault(record['mark'],[]).append(joint_text(record))
                             headers+=('Расчётная геометрия',)
                             rows=[row+('; '.join(geometry.get(row[0],())),) for row in rows]
                         word_table(doc,'{{UZK_TABLE}}',headers,rows)

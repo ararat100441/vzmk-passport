@@ -272,24 +272,26 @@ def profile_standards(path,assigned):
     return list(dict.fromkeys(p['standard'] for _,p in found))
 
 
+def joint_dimensions(length,thickness):
+    return f"L={length.replace('.',',')}х{thickness.replace('.',',')} мм"
+
+
 def joint_text(record):
-    """Deterministic descriptive field, NOT an actual defect conclusion."""
+    """Descriptive geometry for a report, independent of the control result."""
+    dimensions=joint_dimensions(record['length_mm'],record['thickness_mm'])
     if record['geometry_reference'].get('source')=='MANUAL':
-        return ('L='+record['length_mm']+' мм, S='+
-                record['thickness_mm']+' мм (введено вручную)')
+        return dimensions
     return ('Профиль '+record['profile']+'; '+
             '/'.join(record['segments'])+
-            '; толщина '+record['thickness_mm']+' мм; длина контроля '+
-            record['length_mm']+' мм')
+            '; '+dimensions)
 
 
-def control_group_note(record):
-    """Origin and group size, separate from the mark total and geometry method."""
-    source={'MANUAL':'дополнительный контроль','REGISTRY':'контроль по реестру'}.get(record.get('control_source'))
+def valid_control_group(record):
+    """Validate internal provenance and group size for continuation rows."""
     count=record.get('control_quantity')
-    if source and type(count) is int and type(record.get('quantity')) is int and 0<count<=record['quantity']:
-        return f' [{source}, {count} шт.]'
-    return ''
+    quantity=record.get('quantity')
+    return (record.get('control_source') in ('MANUAL','REGISTRY')
+            and type(count) is int and type(quantity) is int and 0<count<=quantity)
 
 
 def ordered_vik_names(vom):

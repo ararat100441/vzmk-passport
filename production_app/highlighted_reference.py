@@ -26,7 +26,7 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
-from .automatic_acts import control_group_note
+from .automatic_acts import joint_dimensions,valid_control_group
 from .storage import Stop,sha
 
 VIK_LEFT='НШ, ТШ, СШ соединения '
@@ -265,7 +265,7 @@ def _normalize_design(design_rows,*,allow_group_rows=False):
             data.append(text.replace('.',','))
         group=grouped.setdefault(mark,[])
         group.append(tuple(data))
-        if not control_group_note(record):without_groups.add(mark)
+        if not valid_control_group(record):without_groups.add(mark)
         if len(group)>UZK_PARTS_PER_ROW and (not allow_group_rows or mark in without_groups):
             raise Stop('УЗК: слишком много отдельных толщин по марке '+mark)
     if len(grouped)>UZK_MAX_MARKS:
@@ -329,14 +329,10 @@ def _copy_uzk_rows(document,design_rows,control_date):
     if properties.find(qn('w:cantSplit')) is None:
         properties.append(OxmlElement('w:cantSplit'))
     mapped=_normalize_design(design_rows,allow_group_rows=True)
-    notes={}
-    for record in design_rows:
-        notes.setdefault(str(record['mark']).strip(),[]).append(control_group_note(record))
     written=0
     for mark,records in mapped.items():
         for start in range(0,len(records),UZK_PARTS_PER_ROW):
-            end=start+UZK_PARTS_PER_ROW
-            parts=records[start:end]
+            parts=records[start:start+UZK_PARTS_PER_ROW]
             table._tbl.append(deepcopy(template))
             row=table.rows[-1]
             if len(row.cells)!=9:
@@ -344,7 +340,7 @@ def _copy_uzk_rows(document,design_rows,control_date):
             _unset_old_mark_link(row.cells[0])
             _set_cell_keep_layout(row.cells[0],mark)
             _set_cell_keep_layout(row.cells[1],'\n'.join(
-                'L='+length+'х'+thick+' мм'+note for (length,thick,_,_),note in zip(parts,notes[mark][start:end])))
+                joint_dimensions(length,thick) for length,thick,_,_ in parts))
             _set_cell_keep_layout(row.cells[4],control_date)
             _set_cell_keep_layout(row.cells[5],'\n'.join(f for _,_,f,_ in parts))
             _set_cell_keep_layout(row.cells[6],'\n'.join(a for _,_,_,a in parts))
