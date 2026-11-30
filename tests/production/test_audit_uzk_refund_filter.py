@@ -228,5 +228,33 @@ class FilteredRefund(unittest.TestCase):
             self.assertEqual(old.read(BOOK), new.read(BOOK))
 
 
+class SharedStringReindex(unittest.TestCase):
+    def test_only_reindex_of_identical_rich_text_is_allowed(self):
+        from production_app.shared_uzk import _same_sheet_after_string_reindex, _shared_string_items
+        namespace = X[1:-1]
+        def table(*items):
+            return _shared_string_items(
+                f'<sst xmlns="{namespace}">{"".join(items)}</sst>'.encode())
+        def sheet(index, suffix=''):
+            return (f'<worksheet xmlns="{namespace}"><sheetData><row r="1">'
+                    f'<c r="A1" t="s"><v>{index}</v></c></row></sheetData>'
+                    f'{suffix}</worksheet>').encode()
+
+        rich = '<si><r><rPr><b/></rPr><t>label</t></r></si>'
+        old = table('<si><t>unused</t></si>', rich)
+        new = table(rich)
+        self.assertTrue(_same_sheet_after_string_reindex(sheet(1), sheet(0), old, new))
+        for candidate, strings in (
+            (sheet(0, '<autoFilter ref="A1:A1"/>'), new),
+            (sheet(0, '<sheetViews><sheetView workbookViewId="0"/></sheetViews>'), new),
+            (sheet(0), table('<si><r><t>label</t></r></si>')),
+            (sheet(2), new),
+            (sheet(-1), new),
+            (sheet(1), table(rich, '<si><t>different</t></si>')),
+        ):
+            with self.subTest(candidate=candidate, strings=strings):
+                self.assertFalse(_same_sheet_after_string_reindex(sheet(1), candidate, old, strings))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -578,6 +578,38 @@ def _updated_native_filter(workbook_xml, old_sheet_xml, new_sheet_xml, removed):
     return etree.tostring(workbook,encoding='UTF-8',xml_declaration=True)
 
 
+def _shared_string_items(xml):
+    from lxml import etree
+    x='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    root=etree.fromstring(xml)
+    if root.tag!=x+'sst':
+        raise Stop('УЗК: некорректная таблица общих строк XLSM.')
+    return tuple(etree.tostring(item,method='c14n',exclusive=True) for item in root.findall(x+'si'))
+
+
+def _same_sheet_after_string_reindex(old_xml,new_xml,old_strings,new_strings):
+    from lxml import etree
+    x='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+    old,new=(etree.fromstring(xml) for xml in (old_xml,new_xml))
+    if old.tag!=x+'worksheet' or new.tag!=x+'worksheet':
+        return False
+    old_refs,new_refs=([cell.find(x+'v') for cell in root.iter(x+'c') if cell.get('t')=='s']
+                       for root in (old,new))
+    if len(old_refs)!=len(new_refs):
+        return False
+    for left,right in zip(old_refs,new_refs):
+        if any(node is None or not (node.text or '').isdecimal() for node in (left,right)):
+            return False
+        old_index,new_index=int(left.text),int(right.text)
+        if (old_index>=len(old_strings) or new_index>=len(new_strings)
+                or old_strings[old_index]!=new_strings[new_index]):
+            return False
+        right.text=left.text
+    # Compare the intact worksheet, including all formatting and controls,
+    # with only the proven shared-string indices restored for this comparison.
+    return etree.tostring(old)==etree.tostring(new)
+
+
 def _native_drawing_candidate(source,target,original,sheet_path,updates,deletions):
     """Delete rows on a private Excel copy and accept only the verified delta."""
     from io import BytesIO
@@ -587,6 +619,7 @@ def _native_drawing_candidate(source,target,original,sheet_path,updates,deletion
     from lxml import etree
     from olefile import OleFileIO
     from passport_app.excel import excel_session,open_excel
+    import re
 
     def cells(path):
         workbook=load_workbook(path,read_only=True,data_only=False,keep_links=False)
@@ -661,9 +694,23 @@ def _native_drawing_candidate(source,target,original,sheet_path,updates,deletion
                 raise Stop('УЗК: Excel изменил состав частей XLSM.')
             changed={n for n in old.namelist() if old.read(n)!=new.read(n)}
             incidental={'docProps/core.xml','xl/workbook.xml','xl/vbaProject.bin'}
-            if changed-allowed-incidental:
+            unexpected=changed-allowed-incidental
+            strings='xl/sharedStrings.xml'
+            if strings in changed:
+                old_strings,new_strings=(_shared_string_items(z.read(strings)) for z in (old,new))
+                # Check even a byte-identical worksheet. An unchanged index can
+                # refer to a different entry in the renumbered table.
+                for name in old.namelist():
+                    if name==sheet_path or not re.fullmatch(r'xl/worksheets/sheet\d+\.xml',name):
+                        continue
+                    if _same_sheet_after_string_reindex(old.read(name),new.read(name),old_strings,new_strings):
+                        allowed.add(name)
+                        unexpected.discard(name)
+                    else:
+                        unexpected.add(name)
+            if unexpected:
                 raise Stop('УЗК: изменились графика, элементы управления или другие части XLSM: '
-                           +', '.join(sorted(changed-allowed-incidental)))
+                           +', '.join(sorted(unexpected)))
             workbook='xl/workbook.xml'
             workbook_edit=None
             if workbook in changed:
