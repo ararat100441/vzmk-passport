@@ -8,11 +8,57 @@ from unittest.mock import Mock, patch
 from docx import Document
 
 from production_app import date_change
-from production_app.amendment import confirmed_release_sources
+from production_app.amendment import confirmed_release_sources, latest_release
+from production_app.core import journal_write
 from production_app.storage import Stop, sha
 
 
 class DateChange(TestCase):
+    def test_latest_release_follows_amendments_and_date_changes_without_timestamps(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = root/'registry.xlsx'
+            old = root/'passport'/'2_2026 от 30.11.2026'
+            current = old.with_name('2_2026 от 12.01.2027')
+            operations = root/'.vzmk-operations'
+
+            def record(number, target, *, predecessor=None, previous_target=None, phase='COMPLETE'):
+                token = format(number,'032x')
+                path = operations/token/'journal.json'
+                path.parent.mkdir(parents=True)
+                data = dict(id=token,phase=phase,registry=str(registry),project='P',number='2/2026',
+                            target=str(target),issue_sha256=format(number,'064x'))
+                if predecessor is not None:
+                    data['original_documents']={'ISSUE.json':format(predecessor,'064x')}
+                if previous_target is not None:
+                    data['previous_target']=str(previous_target)
+                journal_write(path,data)
+                return path
+
+            first=record(9,old)
+            amend=record(8,old,predecessor=9)
+            date=record(7,current,predecessor=8,previous_target=old)
+            head=record(6,current,predecessor=7)
+            record(5,current,predecessor=6,phase='ROLLED_BACK')
+            with self.assertRaisesRegex(Stop,'устарел'):
+                latest_release(registry,'P','2/2026',current,date.parent.name,format(7,'064x'))
+            state, hashes=latest_release(registry,'P','2/2026',current,head.parent.name,format(6,'064x'))
+            self.assertEqual(state['id'],head.parent.name)
+            self.assertEqual(hashes,{str(p):sha(p) for p in (first,amend,date,head)})
+            with self.assertRaises(Stop):
+                latest_release(registry,'P','2/2026',current,head.parent.name,format(7,'064x'))
+            for number, kwargs in (
+                (4, {'predecessor':7}),      # fork from the prior date change
+                (3, {'predecessor':123}),    # predecessor missing
+                (2, {}),                    # second initial issue
+                (1, {'predecessor':6,'previous_target':old}), # wrong directory
+            ):
+                with self.subTest(number=number):
+                    inconsistent=record(number,current,**kwargs)
+                    with self.assertRaises(Stop):
+                        latest_release(registry,'P','2/2026',current,head.parent.name,format(6,'064x'))
+                    inconsistent.unlink()
+
     def test_edited_files_use_the_last_sealed_release(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

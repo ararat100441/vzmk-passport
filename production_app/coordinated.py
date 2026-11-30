@@ -156,6 +156,12 @@ def commit(d,prepared,released,confirmation,approved_facts):
         for item in participants:
             if hashlib.sha256(payloads[item['path']]).hexdigest()!=item['original_sha256']:raise Stop('Другой пользователь изменил '+item['path'])
         if pending(registry):raise Stop('Есть незавершённая операция; требуется восстановление.')
+        if correcting:
+            from .amendment import latest_release
+            _,release_pins=latest_release(registry,d['project'],d['number'],previous,
+                                          prior.get('operation_id'),original_docs['ISSUE.json'])
+            if release_pins!=correcting.get('release_journals'):
+                raise Stop('Цепочка выпуска изменилась после проверки. Снова проверьте паспорт.')
         if (not amendment or correcting) and target.exists():raise Stop('Комплект уже существует; повторная запись запрещена.')
         run=Path(d['run'])
         private=target.parent/('.pending-'+d['id'])

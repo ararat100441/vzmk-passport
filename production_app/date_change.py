@@ -36,7 +36,7 @@ def plan(cfg,project,number,new_date):
     if core.pending(registry):raise Stop('Сначала завершите незавершённую операцию.')
     reg=model.read_registry(registry)
     profile=model.profile(cfg,project)
-    previous,documents,vom,facts,quantities,sources,journal=checked_shipment(
+    previous,documents,vom,facts,quantities,sources,release_pins=checked_shipment(
         cfg,project,number,profile,reg,for_date=True)
     [entry]=[e for e in reg.projects[project] if e['number']==number]
     book=load_book(registry,values=True)
@@ -72,10 +72,11 @@ def plan(cfg,project,number,new_date):
     uzk_required=any(int(row['uzk_quantity']) for row in facts['marks'])
     outputs=ordered_sources(outputs,uzk_required=uzk_required)
     history={h['source']:h['sha256'] for h in checked['history'] if h.get('source')}
-    hashes=pins([registry,catalog,uzk,journal,*[previous/name for name in documents],*sources.values(),*history])
+    hashes=pins([registry,catalog,uzk,*release_pins,*[previous/name for name in documents],*sources.values(),*history])
     if (hashes[str(registry)]!=reg.digest or
             any(hashes[str(previous/name)]!=h for name,h in documents.items()) or
             any(hashes[str(p)]!=issue['files'].get(name) for name,p in sources.items()) or
+            any(hashes[p]!=h for p,h in release_pins.items()) or
             any(hashes[p]!=h for p,h in history.items())):
         raise Stop('Данные исходного выпуска изменились во время чтения.')
     new_dates=recalculate_registry_dates(registry,reg,entry['row'],proposed,dates)
@@ -91,7 +92,7 @@ def plan(cfg,project,number,new_date):
                      'final_quantities':quantities,'history_fingerprints':history},
        'amendment':{'documents':documents,'quantities':quantities},'uzk_required':uzk_required,
        'date_change':{'old_date':old.isoformat(),'old_dates':dates,'previous_target':str(previous),
-                      'outputs':outputs,'changed_documents':changed}}
+                      'outputs':outputs,'changed_documents':changed,'release_journals':release_pins}}
     d['seal']=digest(d);save(run/'plan.json',d)
     return {'status':'PASS','plan':str(run/'plan.json'),'data':d}
 

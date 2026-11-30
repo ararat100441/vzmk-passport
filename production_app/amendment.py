@@ -24,6 +24,59 @@ def document_hashes(folder):
     return {p.name:sha(p) for p in paths}
 
 
+def latest_release(registry,project,number,target,operation,issue_sha):
+    """Resolve the current release from supersession links in COMPLETE journals."""
+    from .core import journal_read
+
+    identity=(str(registry),project,number)
+    folder_pattern=re.compile(re.escape(model.filename(number))+r' от \d{2}\.\d{2}\.\d{4}')
+    records={};fingerprints={}
+    for path in sorted(registry.parent.joinpath('.vzmk-operations').glob('*/journal.json')):
+        path=safe(path)
+        before=sha(path)
+        state=journal_read(path)
+        if state['phase']!='COMPLETE':continue
+        scope=(state.get('registry'),state.get('project'),state.get('number'))
+        recorded_target=Path(state.get('target') or '.')
+        same_folder=(recorded_target.parent==target.parent and folder_pattern.fullmatch(recorded_target.name))
+        if scope!=identity and not same_folder:continue
+        checksum=state.get('issue_sha256')
+        if (scope!=identity or not same_folder or state.get('id')!=path.parent.name
+                or not re.fullmatch('[a-f0-9]{32}',path.parent.name)
+                or not isinstance(checksum,str) or not re.fullmatch('[a-f0-9]{64}',checksum)
+                or checksum in records or sha(path)!=before):
+            raise Stop('Противоречивая привязка журнала выпуска паспорта '+number+'.')
+        records[checksum]=state
+        fingerprints[str(path)]=before
+
+    roots=[];successors={}
+    for checksum,state in records.items():
+        if 'original_documents' not in state and 'previous_target' not in state:
+            roots.append(checksum)
+            continue
+        archived=state.get('original_documents')
+        predecessor=archived.get('ISSUE.json') if isinstance(archived,dict) else None
+        parent=records.get(predecessor) if isinstance(predecessor,str) else None
+        if parent is None or parent['target']!=state.get('previous_target',state['target']):
+            raise Stop('Нарушена связь с предыдущим выпуском паспорта '+number+'.')
+        if predecessor in successors:
+            raise Stop('Найдены несколько подтверждённых корректировок одного выпуска паспорта '+number+'.')
+        successors[predecessor]=checksum
+    if len(roots)!=1:
+        raise Stop('Нет единственной подтверждённой цепочки выпуска паспорта '+number+'.')
+    head=roots[0];remaining=set(records)
+    while head in remaining:
+        remaining.remove(head)
+        if head not in successors:break
+        head=successors[head]
+    current=records[head]
+    if remaining or head in successors or current['target']!=str(target):
+        raise Stop('Цепочка выпусков не соответствует текущей папке паспорта '+number+'.')
+    if (current['id'],head)!=(operation,issue_sha):
+        raise Stop('ISSUE.json устарел или противоречит последнему подтверждённому выпуску паспорта '+number+'.')
+    return current,fingerprints
+
+
 def confirmed_release_sources(target,live,issue,journal,state):
     published=state.get('output_hashes')
     if not isinstance(published,dict) or not published or issue.get('files')!=published:
@@ -72,8 +125,13 @@ def checked_shipment(cfg,project,number,profile=None,registry=None,*,for_date=Fa
         raise Stop('ISSUE.json относится к другому паспорту или режиму.')
     facts=issue.get('facts',{})
     rows=facts.get('marks',[])
-    journal=None;sources={}
-    if for_date or any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
+    release_pins={};sources={}
+    if for_date:
+        state,release_pins=latest_release(registry.path,project,number,target,
+                                          issue.get('operation_id'),hashes['ISSUE.json'])
+        journal=registry.path.parent/'.vzmk-operations'/state['id']/'journal.json'
+        sources=confirmed_release_sources(target,hashes,issue,journal,state)
+    elif any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
         from .core import journal_read
         operation=issue.get('operation_id','')
         if not isinstance(operation,str) or not re.fullmatch('[a-f0-9]{32}',operation):
@@ -83,11 +141,6 @@ def checked_shipment(cfg,project,number,profile=None,registry=None,*,for_date=Fa
         state=journal_read(journal)
         if (state['phase'],state.get('target'),state.get('issue_sha256'))!=('COMPLETE',str(target),hashes['ISSUE.json']):
             raise Stop('УЗК: происхождение контроля не совпадает с завершённым журналом '+operation+'.')
-        if for_date:
-            if (state.get('id'),state.get('registry'),state.get('project'),state.get('number'))!=(
-                    operation,str(registry.path),project,number):
-                raise Stop('Журнал последнего выпуска относится к другому паспорту или реестру.')
-            sources=confirmed_release_sources(target,hashes,issue,journal,state)
     appendix_name=model.filename(number)+' - appendix.xlsx'
     appendix=sources.get(appendix_name,target/appendix_name)
     expected=issue.get('files',{}).get(appendix_name)
@@ -111,7 +164,7 @@ def checked_shipment(cfg,project,number,profile=None,registry=None,*,for_date=Fa
     designed={r['mark'] for r in facts.get('uzk_design',[])}
     if designed!={m for m,r in marks.items() if int(r['uzk_quantity'])}:
         raise Stop('В исходном выпуске отсутствует расчёт УЗК по ранее учтённым маркам.')
-    return target,hashes,vom,facts,actual['quantities'],sources,journal
+    return target,hashes,vom,facts,actual['quantities'],sources,release_pins
 
 
 def added_rows(original,combined,origins=None):
