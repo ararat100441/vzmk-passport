@@ -24,12 +24,37 @@ def document_hashes(folder):
     return {p.name:sha(p) for p in paths}
 
 
+def confirmed_release_sources(target,live,issue,journal,state):
+    published=state.get('output_hashes')
+    if not isinstance(published,dict) or not published or issue.get('files')!=published:
+        raise Stop('Опись документов ISSUE.json не совпала с завершённым журналом.')
+    sources={}
+    for name,expected in published.items():
+        if Path(name).name!=name or name in ('.','..','ISSUE.json'):
+            raise Stop('Недопустимое имя в описи выпуска.')
+        if live.get(name)==expected:
+            sources[name]=target/name
+            continue
+        for folder in (journal.parent/'issued_documents',Path(state['plan']).parent/'release'):
+            path=safe(folder/name)
+            if path.is_file() and sha(path)==expected:
+                sources[name]=path
+                break
+        else:
+            raise Stop('Отсутствует подтверждённая копия выпущенного документа: '+name)
+    return sources
+
+
 def original_shipment(cfg,project,number,profile=None,registry=None,*,allow_first=False):
+    return checked_shipment(cfg,project,number,profile,registry,for_date=allow_first)[:5]
+
+
+def checked_shipment(cfg,project,number,profile=None,registry=None,*,for_date=False):
     if not cfg.get('use_shared_uzk'):
         raise Stop('Для корректировки нужен общий УЗК и справочник остатков.')
     registry=registry or model.read_registry(cfg['registry'])
     selected=model.select(registry,project)
-    if number==selected.first_number and not allow_first:
+    if number==selected.first_number and not for_date:
         raise Stop('Корректировка доступна для комплектов с сохранённым учётом выпуска программы.')
     entries=[e for e in registry.projects[project] if e['number']==number]
     if len(entries)!=1:
@@ -45,19 +70,10 @@ def original_shipment(cfg,project,number,profile=None,registry=None,*,allow_firs
     issue=read(issue_path)
     if (issue.get('project'),issue.get('number'),issue.get('training'))!=(project,number,bool(cfg.get('training'))):
         raise Stop('ISSUE.json относится к другому паспорту или режиму.')
-    appendix=target/(model.filename(number)+' - appendix.xlsx')
-    if hashes.get(appendix.name)!=issue.get('files',{}).get(appendix.name) or not appendix.is_file():
-        raise Stop('Приложение №1 изменено после исходного выпуска.')
-    actual=appendix_accounting(appendix,entry)
-    vom=model.visible_vom(appendix)
-    if vom.digest!=actual['sha256'] or sha(issue_path)!=hashes['ISSUE.json']:
-        raise Stop('Данные исходного выпуска изменились во время чтения.')
     facts=issue.get('facts',{})
     rows=facts.get('marks',[])
-    marks={str(r['mark']):r for r in rows}
-    if len(marks)!=len(rows) or set(marks)!=set(actual['quantities']):
-        raise Stop('Первоначальный учёт УЗК не соответствует приложению №1.')
-    if allow_first or any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
+    journal=None;sources={}
+    if for_date or any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
         from .core import journal_read
         operation=issue.get('operation_id','')
         if not isinstance(operation,str) or not re.fullmatch('[a-f0-9]{32}',operation):
@@ -67,6 +83,23 @@ def original_shipment(cfg,project,number,profile=None,registry=None,*,allow_firs
         state=journal_read(journal)
         if (state['phase'],state.get('target'),state.get('issue_sha256'))!=('COMPLETE',str(target),hashes['ISSUE.json']):
             raise Stop('УЗК: происхождение контроля не совпадает с завершённым журналом '+operation+'.')
+        if for_date:
+            if (state.get('id'),state.get('registry'),state.get('project'),state.get('number'))!=(
+                    operation,str(registry.path),project,number):
+                raise Stop('Журнал последнего выпуска относится к другому паспорту или реестру.')
+            sources=confirmed_release_sources(target,hashes,issue,journal,state)
+    appendix_name=model.filename(number)+' - appendix.xlsx'
+    appendix=sources.get(appendix_name,target/appendix_name)
+    expected=issue.get('files',{}).get(appendix_name)
+    if not expected or not appendix.is_file() or sha(appendix)!=expected:
+        raise Stop('Отсутствует подтверждённое Приложение №1 исходного выпуска.')
+    actual=appendix_accounting(appendix,entry)
+    vom=model.visible_vom(appendix)
+    if vom.digest!=actual['sha256'] or actual['sha256']!=expected or sha(issue_path)!=hashes['ISSUE.json']:
+        raise Stop('Данные исходного выпуска изменились во время чтения.')
+    marks={str(r['mark']):r for r in rows}
+    if len(marks)!=len(rows) or set(marks)!=set(actual['quantities']):
+        raise Stop('Первоначальный учёт УЗК не соответствует приложению №1.')
     for name,row in marks.items():
         try:
             auto,manual=historical_control(row)
@@ -78,7 +111,7 @@ def original_shipment(cfg,project,number,profile=None,registry=None,*,allow_firs
     designed={r['mark'] for r in facts.get('uzk_design',[])}
     if designed!={m for m,r in marks.items() if int(r['uzk_quantity'])}:
         raise Stop('В исходном выпуске отсутствует расчёт УЗК по ранее учтённым маркам.')
-    return target,hashes,vom,facts,actual['quantities']
+    return target,hashes,vom,facts,actual['quantities'],sources,journal
 
 
 def added_rows(original,combined,origins=None):

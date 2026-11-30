@@ -89,11 +89,20 @@ def relocated_source(historical):
     return matches[0]
 
 
-def reconcile_history(data, registered):
+def reconcile_history(data, registered, *, verified_appendix=None):
     entries={str(e['number']):e for e in registered} if registered is not None else {}
     for historical in data['history']:
         if not historical.get('complete') or not historical.get('source'):continue
-        path=relocated_source(historical);current=sha(path)
+        using_verified=verified_appendix is not None and historical['number']==verified_appendix[0]
+        if using_verified:
+            _,published,verified=verified_appendix
+            if safe(historical['source'])!=safe(published):
+                raise Stop('Приложение выбранного паспорта привязано к другому источнику.')
+            path=safe(verified)
+            if historical.get('sha256') and sha(path)!=historical['sha256']:
+                raise Stop('Подтверждённое приложение не совпало с привязкой справочника.')
+        else:path=relocated_source(historical)
+        current=sha(path)
         moved=str(path)!=historical['source'];changed=current!=historical.get('sha256')
         if not moved and not changed:continue
         number=historical['number'];entry=entries.get(number)

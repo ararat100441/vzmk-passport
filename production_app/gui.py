@@ -1674,16 +1674,22 @@ class App:
         except Exception as exc:
             self.error(exc);return
         if d.get('date_change'):
+            from .date_change import changed_controls
             old=d['date_change']['old_date']
+            controls=changed_controls(d)
             changes=''.join(f"\n{label} {d['date_change']['old_dates'][key]} → {d['facts'][key]}"
-                for key,label in (('vik_date','ВИК'),('uzk_date','УЗК'),('akz_date','АКЗ'))
-                if d['date_change']['old_dates'][key]!=d['facts'][key])
+                            for key,label in controls)
+            edited=d['date_change'].get('changed_documents',[])
+            warning=('\n\nИзменённые документы: '+', '.join(edited)+
+                     '. Ручные правки сохранятся в архиве и не попадут в новый комплект.' if edited else '')
+            dates='\n\nПодтверждаете, что указанные новые даты соответствуют фактическому контролю?' if controls else ''
             if messagebox.askyesno('Подтверждение изменения даты',
                 f"Паспорт №{d['number']}. Изменить дату {old} на {d['date']}?\n"
                 f'Номер паспорта сохраняется.{changes}\n'
-                'Исходный комплект сохраняется в архиве. Остатки УЗК и состав отгрузки сохраняются.',
+                'Текущий комплект сохраняется в архиве. Остатки УЗК и состав отгрузки сохраняются.'
+                +warning+dates,
                 parent=self.root):
-                self.issue()
+                self.issue(replace_edited_documents=bool(edited),confirmed_control_dates=bool(controls))
             else:self.invalidate()
             return
         accounting=d.get('accounting') or {}
@@ -1742,7 +1748,7 @@ class App:
                             'После подготовки Word/Excel здесь откроется '
                             'папка паспорта.')
 
-    def issue(self):
+    def issue(self,**date_confirmation):
         if not self.plan or self.active:return
         # The operator explicitly approved either a PDF review or direct issue.
         # No second confirmation is added.
@@ -1753,7 +1759,7 @@ class App:
                             'reviewed':not direct_issue,
                             'direct_issue':direct_issue,
                             'approved':True,
-                            'current_control':not bool(d.get('date_change'))},
+                            'current_control':not bool(d.get('date_change')),**date_confirmation},
                  lambda r:self.run('release',{'path':self.plan},self.released))
     def released(self,r):self.run('commit',{'path':self.plan,'release_result':self.result_path},self.committed)
     def committed(self,r):self.run('readback',{'journal':r['journal']},lambda v:self.run('complete',{'journal':r['journal'],'readback_result':self.result_path},self.completed))

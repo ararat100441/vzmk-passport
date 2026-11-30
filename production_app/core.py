@@ -537,7 +537,8 @@ def preview(path):
     save(run/'preview.json',data)
     return {'status':'PASS',**data}
 
-def confirm(path,responsible,reviewed,approved=False,current_control=False,direct_issue=False):
+def confirm(path,responsible,reviewed,approved=False,current_control=False,direct_issue=False,
+            replace_edited_documents=False,confirmed_control_dates=False):
     d=load_plan(path);run=Path(d['run']);verified=read(run/'verified.json')
     if responsible!=d['facts']['responsible'] or not (reviewed is True or direct_issue is True):
         raise Stop('Подтвердите ответственного и разрешение на выпуск.')
@@ -560,6 +561,11 @@ def confirm(path,responsible,reviewed,approved=False,current_control=False,direc
     confirmation={'plan_seal':d['seal'],'verified_sha256':sha(run/'verified.json'),'responsible':responsible,
                   'reviewed':reviewed is True,'direct_issue_confirmed':direct_issue is True,
                   'approved':approved is True,'created_at':datetime.now(timezone.utc).isoformat()}
+    if d.get('date_change'):
+        from .date_change import require_owner_confirmation
+        confirmation.update(replace_edited_documents=replace_edited_documents is True,
+                            confirmed_control_dates=confirmed_control_dates is True)
+        require_owner_confirmation(d,confirmation)
     if d['facts'].get('owner_confirmation_required') and not d.get('date_change'):
         if current_control is not True:raise Stop('Явно подтвердите выполненный текущий контроль. Старый образец не является подтверждением.')
         from .owner_control import declaration
@@ -611,6 +617,9 @@ def check_release_graphics(outputs):
 def release(path):
     d=load_plan(path);run=Path(d['run']);prepared=read(run/'prepared.json');verified=read(run/'verified.json');confirmation=read(run/'confirmation.json')
     if confirmation['plan_seal']!=d['seal'] or confirmation['verified_sha256']!=sha(run/'verified.json'):raise Stop('Нет подтверждения.')
+    if d.get('date_change'):
+        from .date_change import require_owner_confirmation
+        require_owner_confirmation(d,confirmation)
     preparation=verified.get('owner_uzk_preparation',{})
     verify_pins(preparation)
     release_options={}
@@ -665,8 +674,8 @@ def commit(path,release_result):
         raise Stop('Нет действительного подтверждения выпуска.')
     verify_pins(verified['fingerprints']);v=model.visible_vom(d['vom'])
     if d.get('date_change'):
-        if confirmation.get('approved') is not True:
-            raise Stop('Нет подтверждения изменения даты паспорта.')
+        from .date_change import require_owner_confirmation
+        require_owner_confirmation(d,confirmation)
         from .coordinated import commit as commit_accounting
         try:
             return commit_accounting(d,prepared,released,confirmation,d['facts'])
@@ -792,6 +801,9 @@ def post_commit_context(journal):
             or (confirmation.get('direct_issue_confirmed') is True and confirmation.get('approved') is not True)
             or d['facts'].get('simple_ui') and confirmation.get('approved') is not True):
         raise Stop('Нет действительного подтверждения транзакции.')
+    if 'changed_documents' in (d.get('date_change') or {}):
+        from .date_change import require_owner_confirmation
+        require_owner_confirmation(d,confirmation)
     if s.get('participants'):
         expected={'registry':d['registry'],'catalog':d['accounting']['catalog'],'uzk':d['accounting']['uzk']}
         items=s['participants']

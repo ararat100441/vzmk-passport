@@ -159,7 +159,8 @@ def update_balance(sheet,row,count,complete,*,strict=True):
     sheet.cell(row,5,'=B'+str(row)+('-SUM(F'+str(row)+':'+get_column_letter(5+count)+str(row)+')' if count else ''))
 
 
-def validate_stock(path,project,number,quantities,registered=None,*,original_quantities=None,final_quantities=None):
+def validate_stock(path,project,number,quantities,registered=None,*,original_quantities=None,
+                   final_quantities=None,verified_appendix=None):
     source=Path(path);before=sha(source)
     b=load_workbook(path,data_only=False)
     try:
@@ -175,7 +176,7 @@ def validate_stock(path,project,number,quantities,registered=None,*,original_qua
             actual={h['number']:h['date'] for h in data['history']}
             if actual!=expected:raise Stop('История справочника не соответствует номерам и датам реестра. Обновите подтверждённую историю.')
         from .history_binding import reconcile_history
-        reconcile_history(data,registered)
+        reconcile_history(data,registered,verified_appendix=verified_appendix)
         incomplete=[h['number'] for h in data['history'] if not h['complete']]
         if incomplete:raise Stop('Остаток не подтверждён: отсутствует история паспортов '+', '.join(incomplete))
         rows={}

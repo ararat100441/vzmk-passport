@@ -24,7 +24,7 @@ def checked_day(value,current):
 def plan(cfg,project,number,new_date):
     from passport_app.excel import load_book
     from . import core
-    from .amendment import original_shipment
+    from .amendment import checked_shipment
     from .catalog_ledger import validate_stock
     from .project_visibility import ensure_open
     from .registry_dates import row_dates
@@ -36,7 +36,8 @@ def plan(cfg,project,number,new_date):
     if core.pending(registry):raise Stop('Сначала завершите незавершённую операцию.')
     reg=model.read_registry(registry)
     profile=model.profile(cfg,project)
-    previous,documents,vom,facts,quantities=original_shipment(cfg,project,number,profile,reg,allow_first=True)
+    previous,documents,vom,facts,quantities,sources,journal=checked_shipment(
+        cfg,project,number,profile,reg,for_date=True)
     [entry]=[e for e in reg.projects[project] if e['number']==number]
     book=load_book(registry,values=True)
     try: dates=row_dates(book,reg,entry['row'])
@@ -53,25 +54,28 @@ def plan(cfg,project,number,new_date):
     if len({registry,catalog,uzk})!=3:raise Stop('Учётные файлы должны быть разными.')
     if cfg.get('training') and any(not p.is_relative_to(registry.parent) for p in (catalog,uzk,previous)):
         raise Stop('Учебная корректировка допускается только на копиях внутри учебной папки.')
-    checked=validate_stock(catalog,project,number,{},reg.projects[project],
-                           original_quantities=quantities,final_quantities=quantities)
     issue=read(previous/'ISSUE.json')
-    if any(documents.get(name)!=h for name,h in issue['files'].items()):
-        raise Stop('Документы выпущенного комплекта изменились после выпуска.')
+    verified=(number,previous/vom.path.name,vom.path)
+    checked=validate_stock(catalog,project,number,{},reg.projects[project],
+                           original_quantities=quantities,final_quantities=quantities,
+                           verified_appendix=verified if verified[1]!=verified[2] else None)
+    changed=sorted(name for name in (documents.keys()|sources.keys())-{'ISSUE.json'}
+                   if documents.get(name)!=issue['files'].get(name))
     pdf=previous.name+'.pdf'
     if pdf not in issue['files']:raise Stop('В исходном выпуске нет подтверждённого итогового PDF.')
     outputs=[]
     prefix=model.filename(number)+' - '
-    for name in issue['files']:
+    for name,source in sources.items():
         if name==pdf:continue
         if not name.startswith(prefix):raise Stop('Неизвестное имя выпущенного документа: '+name)
-        outputs.append({'role':Path(name).stem[len(prefix):],'path':str(previous/name)})
+        outputs.append({'role':Path(name).stem[len(prefix):],'path':str(source)})
     uzk_required=any(int(row['uzk_quantity']) for row in facts['marks'])
     outputs=ordered_sources(outputs,uzk_required=uzk_required)
     history={h['source']:h['sha256'] for h in checked['history'] if h.get('source')}
-    hashes=pins([registry,catalog,uzk,*[previous/name for name in documents],*history])
+    hashes=pins([registry,catalog,uzk,journal,*[previous/name for name in documents],*sources.values(),*history])
     if (hashes[str(registry)]!=reg.digest or
             any(hashes[str(previous/name)]!=h for name,h in documents.items()) or
+            any(hashes[str(p)]!=issue['files'].get(name) for name,p in sources.items()) or
             any(hashes[p]!=h for p,h in history.items())):
         raise Stop('Данные исходного выпуска изменились во время чтения.')
     new_dates=recalculate_registry_dates(registry,reg,entry['row'],proposed,dates)
@@ -86,9 +90,27 @@ def plan(cfg,project,number,new_date):
        'accounting':{'catalog':str(catalog),'uzk':str(uzk),'quantities':{},'controls':{},'refunds':{},
                      'final_quantities':quantities,'history_fingerprints':history},
        'amendment':{'documents':documents,'quantities':quantities},'uzk_required':uzk_required,
-       'date_change':{'old_date':old.isoformat(),'old_dates':dates,'previous_target':str(previous),'outputs':outputs}}
+       'date_change':{'old_date':old.isoformat(),'old_dates':dates,'previous_target':str(previous),
+                      'outputs':outputs,'changed_documents':changed}}
     d['seal']=digest(d);save(run/'plan.json',d)
     return {'status':'PASS','plan':str(run/'plan.json'),'data':d}
+
+
+CONTROL_DATES=(('vik_date','ВИК'),('uzk_date','УЗК'),('akz_date','АКЗ'))
+
+
+def changed_controls(plan):
+    old=plan['date_change']['old_dates']
+    return [(key,label) for key,label in CONTROL_DATES if old[key]!=plan['facts'][key]]
+
+
+def require_owner_confirmation(plan,confirmation):
+    if confirmation.get('approved') is not True:
+        raise Stop('Нет подтверждения изменения даты паспорта.')
+    if plan['date_change'].get('changed_documents') and confirmation.get('replace_edited_documents') is not True:
+        raise Stop('Подтвердите создание нового комплекта без ручных правок.')
+    if changed_controls(plan) and confirmation.get('confirmed_control_dates') is not True:
+        raise Stop('Подтвердите достоверность новых дат фактического контроля.')
 
 
 def _heading_date_span(text,number,old):
@@ -376,8 +398,11 @@ def catalog_candidate(d,source,target,appendix):
     from .catalog_ledger import META,metadata,validate_stock,write_metadata
     from .storage import sha
     counts=d['amendment']['quantities']
+    trusted=Path(d['vom'])
+    published=Path(d['date_change']['previous_target'])/trusted.name
     checked=validate_stock(source,d['project'],d['number'],{},model.read_registry(d['registry']).projects[d['project']],
-                           original_quantities=counts,final_quantities=counts)
+                           original_quantities=counts,final_quantities=counts,
+                           verified_appendix=(d['number'],published,trusted) if published!=trusted else None)
     book=load_workbook(source)
     try:
         history=metadata(book)

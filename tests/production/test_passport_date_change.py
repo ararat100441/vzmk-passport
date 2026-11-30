@@ -8,10 +8,44 @@ from unittest.mock import Mock, patch
 from docx import Document
 
 from production_app import date_change
-from production_app.storage import Stop
+from production_app.amendment import confirmed_release_sources
+from production_app.storage import Stop, sha
 
 
 class DateChange(TestCase):
+    def test_edited_files_use_the_last_sealed_release(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root/'issued'
+            target.mkdir()
+            journal = root/'operation'/'journal.json'
+            retained = journal.parent/'issued_documents'
+            retained.mkdir(parents=True)
+            fname = '2_2026 - appendix.xlsx'
+            (target/fname).write_bytes(b'edited user data')
+            (retained/fname).write_bytes(b'confirmed data')
+            snapshot = {fname:sha(retained/fname)}
+            issue = {'files':snapshot}
+            state = {'target':str(target), 'output_hashes':snapshot, 'plan':str(root/'run'/'plan.json')}
+            live = {fname:sha(target/fname)}
+            selected = confirmed_release_sources(target,live,issue,journal,state)
+            self.assertEqual(selected,{fname:retained/fname})
+            (retained/fname).write_bytes(b'bad retained data')
+            with self.assertRaises(Stop):
+                confirmed_release_sources(target,live,issue,journal,state)
+
+    def test_date_owner_must_accept_replacement_and_confirm_changed_control_dates(self):
+        plan = {
+            'date_change': {'changed_documents':['uzk.docx'], 'old_dates': {
+                'vik_date':'2026-11-23','uzk_date':'2026-11-25','akz_date':'2026-11-29'}},
+            'facts': {'vik_date':'2026-11-23','uzk_date':'2026-11-23','akz_date':'2026-11-29'},
+        }
+        for flags in ({}, {'replace_edited_documents':True}, {'confirmed_control_dates':True}):
+            with self.subTest(flags=flags), self.assertRaises(Stop):
+                date_change.require_owner_confirmation(plan, {'approved':True, **flags})
+        date_change.require_owner_confirmation(plan, {
+            'approved':True,'replace_edited_documents':True,'confirmed_control_dates':True})
+
     def test_year_transition_uses_the_original_number_policy(self):
         old = date(2026, 12, 30)
         self.assertEqual(date_change.checked_day('2027-01-03', old), date(2027, 1, 3))

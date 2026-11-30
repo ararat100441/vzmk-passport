@@ -149,7 +149,8 @@ def commit(d,prepared,released,confirmation,approved_facts):
         extras=set()
         if amendment:
             prior=json.loads(old_payloads['ISSUE.json'])
-            extras=set(original_docs)-set(prior['files'])-{'ISSUE.json'}
+            if not correcting:
+                extras=set(original_docs)-set(prior['files'])-{'ISSUE.json'}
             if extras.intersection(Path(output['path']).name for output in released['outputs']):
                 raise Stop('Дополнительный файл совпадает по имени с выпускаемым документом.')
         for item in participants:
@@ -162,6 +163,8 @@ def commit(d,prepared,released,confirmation,approved_facts):
         writes.extend((item['backup'],len(payloads[item['path']])) for item in participants)
         writes.extend((item['path'],Path(item['candidate']).stat().st_size) for item in participants)
         writes.extend((private/Path(output['path']).name,Path(output['path']).stat().st_size) for output in released['outputs'])
+        issued=stage/'issued_documents'
+        writes.extend((issued/Path(output['path']).name,Path(output['path']).stat().st_size) for output in released['outputs'])
         writes.extend((private/name,len(old_payloads[name])) for name in extras)
         require_disk_space(writes)
         stage.mkdir(parents=True,exist_ok=False)
@@ -185,11 +188,14 @@ def commit(d,prepared,released,confirmation,approved_facts):
                 item['local_candidate']=str(local)
             state['phase']='BACKUP_VERIFIED';journal_write(journal,state)
             private.mkdir(parents=True,exist_ok=False)
+            issued.mkdir()
             state['pending']=str(private);state['output_hashes']={}
             for output in released['outputs']:
                 dest=private/Path(output['path']).name;shutil.copyfile(output['path'],dest)
                 current=sha(dest)
                 if current!=released['fingerprints'][output['path']]:raise Stop('Изменён выпускаемый документ.')
+                _write_bytes(issued/dest.name,dest.read_bytes())
+                if sha(issued/dest.name)!=current:raise Stop('Повреждена подтверждённая копия документа.')
                 state['output_hashes'][dest.name]=current
             if correcting:
                 issue={**prior,'operation_id':d['id'],'facts':approved_facts,'files':state['output_hashes'],
