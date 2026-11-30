@@ -23,7 +23,7 @@ from . import model, office
 from .storage import Stop, safe, local_root, pins, verify_pins, save, sha
 from .shared_uzk import find_shared_uzk, manual_control_input, planned_control
 from .catalog_assignments import current_assignments
-from .automatic_acts import find_approved_geometry, calculate_design_characteristics
+from .automatic_acts import find_approved_geometry
 from .highlighted_reference import (
     supports_vik_first, supports_uzk_first, _set_sdt, _replace_vik_names,
     _replace_uzk_heading, _copy_uzk_rows, _save_preserving_parts, _plain,
@@ -68,6 +68,8 @@ def collect_marks(vom, planned, assigned, saved):
                      'standard':str(previous.get('standard') or ''),
                      'akz':variant,'paint':str(source.get('paint') or ''),
                      'uzk_quantity':quantity,
+                     'uzk_manual_requested':extra,
+                     'uzk_length_multiplier':previous.get('uzk_length_multiplier',1),
                      'uzk_length_mm':previous.get('uzk_length_mm',''),
                      'uzk_thickness_mm':previous.get('uzk_thickness_mm','')})
     return rows
@@ -238,11 +240,14 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
     geometry=None
     design=[]
     if any(row['uzk_quantity'] for row in rows):
-        from .automatic_acts import requires_geometry_catalog
-        if requires_geometry_catalog(rows):
+        from .automatic_acts import (requires_geometry_catalog,current_geometry_inputs,
+                                     calculate_current_geometry,apply_length_multipliers)
+        registry_geometry,manual_geometry=current_geometry_inputs(rows,planned)
+        if requires_geometry_catalog(registry_geometry):
             geometry=find_approved_geometry(cfg,require=True)
-        design=calculate_design_characteristics(v,{'marks':rows},geometry,
+        design=calculate_current_geometry(v,registry_geometry,manual_geometry,geometry,
                   expected_sha=(cfg.get('profiles_workbook_sha256') or sha(geometry)) if geometry else None)
+        design=apply_length_multipliers(design,rows)
     sources=profile.get('first_passport_sources',{}).get('sources',{})
     if profile.get('first_passport_sources') is not None:
         from .working_facts import selected_form

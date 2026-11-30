@@ -24,12 +24,12 @@ def document_hashes(folder):
     return {p.name:sha(p) for p in paths}
 
 
-def original_shipment(cfg,project,number,profile=None,registry=None):
+def original_shipment(cfg,project,number,profile=None,registry=None,*,allow_first=False):
     if not cfg.get('use_shared_uzk'):
         raise Stop('Для корректировки нужен общий УЗК и справочник остатков.')
     registry=registry or model.read_registry(cfg['registry'])
     selected=model.select(registry,project)
-    if number==selected.first_number:
+    if number==selected.first_number and not allow_first:
         raise Stop('Корректировка доступна для комплектов с сохранённым учётом выпуска программы.')
     entries=[e for e in registry.projects[project] if e['number']==number]
     if len(entries)!=1:
@@ -57,7 +57,7 @@ def original_shipment(cfg,project,number,profile=None,registry=None):
     marks={str(r['mark']):r for r in rows}
     if len(marks)!=len(rows) or set(marks)!=set(actual['quantities']):
         raise Stop('Первоначальный учёт УЗК не соответствует приложению №1.')
-    if any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
+    if allow_first or any('uzk_manual_quantity' in row or 'uzk_registry_quantity' in row for row in rows):
         from .core import journal_read
         operation=issue.get('operation_id','')
         if not isinstance(operation,str) or not re.fullmatch('[a-f0-9]{32}',operation):
@@ -180,7 +180,7 @@ def _remaining_geometry_by_segment(mark,rows,original_count,kept_count):
         if reference.get('sha256'):
             reference={k:v for k,v in reference.items() if k!='path'}
         segment=tuple(row['segments'])
-        signature=(Fraction(Decimal(row['length_mm']))/count,row['profile'],row['thickness_mm'],
+        signature=(Fraction(Decimal(row.get('base_length_mm',row['length_mm'])))/count,row['profile'],row['thickness_mm'],
                    row['frequency_mhz'],row['angle_deg'],reference)
         if geometry.setdefault(segment,signature)!=signature:
             raise Stop(error)
@@ -221,7 +221,9 @@ def retained_design(facts,plan):
             if not count:continue
             remaining[segment]-=count
             if count!=old_count:
-                row={**row,'length_mm':format(Decimal(row['length_mm'])*count/old_count,'f')}
+                base=Decimal(row.get('base_length_mm',row['length_mm']))
+                row={**row,'base_length_mm':format(base*count/old_count,'f'),
+                     'length_mm':format(Decimal(row['length_mm'])*count/old_count,'f')}
         retained.append({**row,'control_source':'REGISTRY','control_quantity':count})
     return retained
 
@@ -236,7 +238,7 @@ def refund_sources(registry,target,source,project,issue_sha,refunds):
     for journal in stages.glob('*/journal.json'):
         state=journal_read(journal)
         if (state.get('phase')=='COMPLETE' and state.get('registry')==str(registry)
-                and state.get('target')==str(target) and state.get('id')==journal.parent.name
+                and state.get('project')==project and state.get('id')==journal.parent.name
                 and state.get('issue_sha256')):
             by_issue.setdefault(state['issue_sha256'],[]).append((journal,state))
     remaining=dict(refunds)
@@ -245,7 +247,7 @@ def refund_sources(registry,target,source,project,issue_sha,refunds):
     pins={}
     while remaining:
         matches=by_issue.pop(issue_sha,[])
-        if len(matches)!=1:
+        if len(matches)!=1 or matches[0][1]['target']!=str(target):
             raise Stop('УЗК: нет единственного завершённого журнала списания для '+', '.join(remaining)+'.')
         journal,state=matches[0]
         pins[str(journal)]=sha(journal)
@@ -302,4 +304,10 @@ def refund_sources(registry,target,source,project,issue_sha,refunds):
                 if not remaining[mark]:del remaining[mark]
             pins[str(backup)]=item['original_sha256']
         issue_sha=before
+        if state.get('previous_target'):
+            previous_target=safe(state['previous_target'])
+            if (previous_target.parent!=target.parent or
+                    plan.get('date_change',{}).get('previous_target')!=str(previous_target)):
+                raise Stop('УЗК: архив прежней даты не совпадает с завершённой операцией.')
+            target=previous_target
     return originals,pins

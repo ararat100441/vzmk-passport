@@ -47,7 +47,7 @@ def accounting_plan(cfg,project,number,vom,facts,profile,registry_entries,*,orig
             'history_binding_updates':[{'number':h['number'],**u} for h in history['history'] for u in h.get('binding_updates',[])]}
 
 
-def prepare_candidates(d):
+def prepare_candidates(d,*,date_appendix=None):
     if not d.get('accounting'):return []
     from .catalog_ledger import shipment_candidate
     from .shared_uzk import decrement_candidate,refund_candidate
@@ -55,10 +55,14 @@ def prepare_candidates(d):
     from passport_app.excel import excel_session
     a=d['accounting'];root=Path(d['run'])/'accounting';root.mkdir(exist_ok=False)
     ledger=root/'catalog.xlsx';uzk=root/'УЗК.xlsm'
-    ledger_result=shipment_candidate(a['catalog'],ledger,d['project'],d['number'],d['date'],a['quantities'],
-                                     read_registry(d['registry']).projects[d['project']],
-                                     original_quantities=(d.get('amendment') or {}).get('quantities'),
-                                     final_quantities=a.get('final_quantities'))
+    if d.get('date_change'):
+        from .date_change import catalog_candidate
+        ledger_result=catalog_candidate(d,a['catalog'],ledger,date_appendix)
+    else:
+        ledger_result=shipment_candidate(a['catalog'],ledger,d['project'],d['number'],d['date'],a['quantities'],
+                                         read_registry(d['registry']).projects[d['project']],
+                                         original_quantities=(d.get('amendment') or {}).get('quantities'),
+                                         final_quantities=a.get('final_quantities'))
     if a.get('refunds'):
         debited=root/'debited.xlsm'
         decrement_candidate(a['uzk'],debited,d['project'],a['controls'])
@@ -84,6 +88,10 @@ def prepare_candidates(d):
              **({'history_binding_updates':ledger_result['history_binding_updates'],'stock_warnings':ledger_result.get('stock_warnings',[])} if role=='catalog' else {})} for role,candidate in [('catalog',ledger),('uzk',uzk)]]
 
 
+def _unchanged_uzk(item):
+    return item['role']=='uzk' and item['original_sha256']==item['candidate_sha256']
+
+
 def _lock_all(stack,participants,writable,*,post_commit=False,allow_missing=False):
     payloads={}
     for item in sorted(participants,key=lambda x:x['path'].casefold()):
@@ -92,7 +100,7 @@ def _lock_all(stack,participants,writable,*,post_commit=False,allow_missing=Fals
         if allow_missing and not Path(path).exists():
             payloads[path]=None
         else:
-            payloads[path]=stack.enter_context(locked_file(path,writable=writable))
+            payloads[path]=stack.enter_context(locked_file(path,writable=writable and not _unchanged_uzk(item)))
     return payloads
 
 
@@ -115,8 +123,12 @@ def commit(d,prepared,released,confirmation,approved_facts):
         item['backup']=str(stage/('backup-'+item['role']+Path(item['path']).suffix))
     paths={i['path'] for i in participants}
     amendment=d.get('amendment')
+    correcting=d.get('date_change')
+    previous=safe(correcting['previous_target']) if correcting else target
+    if correcting and (previous.parent!=target.parent or previous==target):
+        raise Stop('Прежний комплект находится вне папки исправления.')
     original_docs=amendment['documents'] if amendment else {}
-    doc_paths={str(target/name) for name in original_docs}
+    doc_paths={str(previous/name) for name in original_docs}
     archive=stage/'original_documents'
     if amendment and stage.drive.casefold()!=target.drive.casefold():
         raise Stop('Архив корректировки и исходный комплект должны находиться на одном диске.')
@@ -128,10 +140,10 @@ def commit(d,prepared,released,confirmation,approved_facts):
         verify_pins(unchanged)
         if amendment:
             from .amendment import document_hashes
-            if document_hashes(target)!=original_docs:
+            if document_hashes(previous)!=original_docs:
                 raise Stop('Исходный комплект изменился после проверки.')
         source_locks=stack.enter_context(ExitStack())
-        old_payloads={name:source_locks.enter_context(locked_file(target/name)) for name in original_docs}
+        old_payloads={name:source_locks.enter_context(locked_file(previous/name)) for name in original_docs}
         if any(hashlib.sha256(value).hexdigest()!=original_docs[name] for name,value in old_payloads.items()):
             raise Stop('Исходный комплект изменился при блокировке.')
         extras=set()
@@ -143,7 +155,7 @@ def commit(d,prepared,released,confirmation,approved_facts):
         for item in participants:
             if hashlib.sha256(payloads[item['path']]).hexdigest()!=item['original_sha256']:raise Stop('Другой пользователь изменил '+item['path'])
         if pending(registry):raise Stop('Есть незавершённая операция; требуется восстановление.')
-        if not amendment and target.exists():raise Stop('Комплект уже существует; повторная запись запрещена.')
+        if (not amendment or correcting) and target.exists():raise Stop('Комплект уже существует; повторная запись запрещена.')
         run=Path(d['run'])
         private=target.parent/('.pending-'+d['id'])
         writes=list(operation_evidence_writes(stage,run))
@@ -160,11 +172,13 @@ def commit(d,prepared,released,confirmation,approved_facts):
                'current_control':confirmation.get('current_control')}
         state.update(project=d['project'], number=d['number'])
         if amendment:state['original_documents']=original_docs
+        if correcting:state['previous_target']=str(previous)
         journal_write(journal,state)
         try:
             for item in participants:
                 _write_bytes(item['backup'],payloads[item['path']])
                 if sha(item['backup'])!=item['original_sha256']:raise Stop('Повреждена резервная копия '+item['role'])
+                if _unchanged_uzk(item):continue
                 local=Path(item['path']).with_name('.vzmk-candidate-'+d['id']+'-'+item['role']+Path(item['path']).suffix)
                 _write_bytes(local,Path(item['candidate']).read_bytes())
                 if sha(local)!=item['candidate_sha256']:raise Stop('Повреждён кандидат '+item['role'])
@@ -177,22 +191,28 @@ def commit(d,prepared,released,confirmation,approved_facts):
                 current=sha(dest)
                 if current!=released['fingerprints'][output['path']]:raise Stop('Изменён выпускаемый документ.')
                 state['output_hashes'][dest.name]=current
-            save(private/'ISSUE.json',{'operation_id':d['id'],'project':d['project'],'number':d['number'],'training':bool(d['cfg'].get('training')),'facts':approved_facts,
-                                     'approved_at':confirmation['created_at'],'files':state['output_hashes'],'source_registry_sha256':state['original_sha256']})
+            if correcting:
+                issue={**prior,'operation_id':d['id'],'facts':approved_facts,'files':state['output_hashes'],
+                       'date_corrected_at':confirmation['created_at'],'previous_issue_sha256':original_docs['ISSUE.json']}
+            else:
+                issue={'operation_id':d['id'],'project':d['project'],'number':d['number'],'training':bool(d['cfg'].get('training')),'facts':approved_facts,
+                       'approved_at':confirmation['created_at'],'files':state['output_hashes'],'source_registry_sha256':state['original_sha256']}
+            save(private/'ISSUE.json',issue)
             if extras:
                 state['extra_hashes']={name:original_docs[name] for name in extras}
                 for name in extras:_write_bytes(private/name,old_payloads[name])
             state['issue_sha256']=sha(private/'ISSUE.json');state['phase']='PUBLISH_INTENT';journal_write(journal,state)
             if amendment:
-                if {p.name for p in target.iterdir()}!=set(original_docs):
+                if {p.name for p in previous.iterdir()}!=set(original_docs):
                     raise Stop('Изменился состав исходной папки.')
                 source_locks.close()
-                target.rename(archive)
+                previous.rename(archive)
                 if document_hashes(archive)!=original_docs:
-                    archive.rename(target)
+                    archive.rename(previous)
                     raise Stop('Исходный комплект изменился во время переноса.')
             private.rename(target);state['phase']='DOCUMENTS_PUBLISHED';journal_write(journal,state)
             for item, displaced in zip(participants, replacement_paths(participants, d['id'])):
+                if _unchanged_uzk(item):continue
                 state['phase']='REPLACE_INTENT_'+item['role'].upper();journal_write(journal,state)
                 atomic_replace(item['local_candidate'],item['path'],backup=displaced)
                 # The first handle protects the displaced inode. Guard the title now in use, too.
@@ -205,8 +225,10 @@ def commit(d,prepared,released,confirmation,approved_facts):
             state['error']=str(exc);journal_write(journal,state)
             raise Stop('Запись трёх файлов не завершена. До восстановления работа заблокирована: '+str(journal)+'; '+str(exc)) from exc
     verify_current(state)
-    verify_registry(participants[0]['backup'],registry,d['project'],d['number'],visible_vom(d['vom']),
-                    date.fromisoformat(d['date']),amend=bool(d.get('amendment')))
+    verified_vom=target/Path(d['vom']).name if correcting else d['vom']
+    verify_registry(participants[0]['backup'],registry,d['project'],d['number'],visible_vom(verified_vom),
+                    date.fromisoformat(d['date']),amend=bool(d.get('amendment')),
+                    date_facts=d['facts'] if correcting else None)
     return {'status':'PASS','state':'ТРЕБУЕТСЯ ПРОВЕРКА OFFICE','folder':str(target),'backup':state['backup'],'journal':str(journal),'training':bool(d['cfg'].get('training'))}
 
 
@@ -334,12 +356,16 @@ def recover(journal,state):
                     raise Stop('Резервная копия повреждена '+item['role'])
                 changed.append(item)
         target=safe(state['target'])
+        previous=safe(state.get('previous_target',state['target']))
+        if previous.parent!=target.parent:raise Stop('Прежняя папка вне области восстановления.')
         archived=stage/'original_documents'
         original_docs=state.get('original_documents')
         if original_docs:
             from .amendment import document_hashes
-            if document_hashes(archived if archived.exists() else target)!=original_docs:
+            if document_hashes(archived if archived.exists() else previous)!=original_docs:
                 raise Stop('Исходный комплект изменён после сбоя; откат запрещён.')
+            if archived.exists() and previous!=target and previous.exists():
+                raise Stop('Прежняя папка уже занята; откат запрещён.')
         require_disk_space((item['path'],Path(item['backup']).stat().st_size) for item in changed)
         published=target.exists() and (not original_docs or archived.exists())
         unpublish_for_recovery(stage, state, target, published)
@@ -354,6 +380,6 @@ def recover(journal,state):
             restored=stack.enter_context(locked_file(path, writable=True))
             if hashlib.sha256(restored).hexdigest()!=item['original_sha256']:
                 raise Stop('Не подтверждено восстановление '+str(path))
-        if original_docs and archived.exists():archived.rename(target)
+        if original_docs and archived.exists():archived.rename(previous)
         state['phase']='ROLLED_BACK';journal_write(journal,state)
     return {'status':'PASS','phase':'ROLLED_BACK','journal':str(journal),'participants':len(participants)}

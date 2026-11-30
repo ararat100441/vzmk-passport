@@ -196,8 +196,9 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
     wants_design=('UZK_DESIGN' in (tokens|controls) or 'UZK_NATIVE_ROW' in tokens or
                   cfg.get('auto_uzk_characteristics') is True or
                   historical_uzk)
-    from .automatic_acts import (find_approved_geometry,calculate_design_characteristics,
-                                 has_manual_geometry,requires_geometry_catalog)
+    from .automatic_acts import (find_approved_geometry,calculate_design_characteristics,calculate_current_geometry,
+                                 current_geometry_inputs,apply_length_multipliers,has_manual_geometry,
+                                 length_multiplier,requires_geometry_catalog)
     geometry_facts=facts
     if amend:
         original_marks={x['mark']:x for x in old_facts['marks']}
@@ -208,30 +209,38 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
                 if expected[row['mark']].get('amendment_original') and not current_design_quantity(row,expected[row['mark']]):
                     fields+=('standard','uzk_length_mm','uzk_thickness_mm')
                 for field in fields:row[field]=old.get(field,'')
+                row.setdefault('uzk_length_multiplier',old.get('uzk_length_multiplier',1))
         current_rows=[{**row,'uzk_quantity':current_design_quantity(row,expected[row['mark']])}
                       for row in facts['marks']]
         needs_design={row['mark'] for row in current_rows if row['uzk_quantity']}
         geometry_facts={'marks':[row for row in current_rows if row['mark'] in needs_design]}
         geometry_vom=replace(delta,rows=tuple(row for row in delta.rows if row[0] in needs_design))
+    for row in facts['marks']:
+        row['uzk_length_multiplier']=length_multiplier(row)
     manual=any(has_manual_geometry(row) and row.get('uzk_quantity') not in (0,'0')
                for row in geometry_facts['marks'])
     if uzk_required and (wants_design or shared_uzk is not None or manual):
         # A shipment using the shared plan must validate its positive UZK.
         # Only compatible forms consume the calculated design rows.
-        if requires_geometry_catalog(geometry_facts['marks']):
+        registry_geometry,manual_geometry=(
+            current_geometry_inputs(geometry_facts['marks'],expected) if shared_uzk is not None
+            else (geometry_facts['marks'],[]))
+        if requires_geometry_catalog(registry_geometry):
             profile_geometry_source=find_approved_geometry(cfg,require=True)
             profile_geometry_sha=sha(profile_geometry_source)
-        computed=calculate_design_characteristics(
-            geometry_vom if amend else v,geometry_facts,profile_geometry_source,
-            expected_sha=(cfg.get('profiles_workbook_sha256') or profile_geometry_sha) if profile_geometry_source else None)
+        design_vom=geometry_vom if amend else v
+        options={'expected_sha':cfg.get('profiles_workbook_sha256') or profile_geometry_sha} if profile_geometry_source else {}
         if shared_uzk is not None:
-            totals={row['mark']:row for row in facts['marks']}
-            computed=[{**row,'control_source':'MANUAL' if totals[row['mark']].get('uzk_manual_requested') else 'REGISTRY',
-                       'control_quantity':row['quantity']} for row in computed]
+            computed=calculate_current_geometry(design_vom,registry_geometry,manual_geometry,profile_geometry_source,**options)
+        else:
+            computed=calculate_design_characteristics(design_vom,geometry_facts,profile_geometry_source,**options)
         if amend:
             from .amendment import retained_design
             computed=[*retained_design(old_facts,expected),*computed]
+        if shared_uzk is not None:
+            totals={row['mark']:row for row in facts['marks']}
             computed=[{**row,'quantity':int(totals[row['mark']]['uzk_quantity'])} for row in computed]
+        computed=apply_length_multipliers(computed,facts['marks'])
         if wants_design or manual or shared_uzk is not None:facts={**facts,'uzk_design':computed}
     if amend and not uzk_required:facts={**facts,'uzk_design':[]}
     accounting=None
@@ -356,7 +365,8 @@ def _prepare(d):
     v=model.visible_vom(d['vom']);r=read_registry(snapshot);p=model.select(r,d['project'])
     from .coordinated import prepare_candidates
     report('Готовятся кандидаты справочника и общего УЗК')
-    accounting=prepare_candidates(d)
+    correcting=d.get('date_change')
+    accounting=prepare_candidates(d) if not correcting else None
     # Recalculate formulas only in the private registry.
     report('Excel проверяет строку реестра')
     with excel_session() as app:
@@ -370,7 +380,10 @@ def _prepare(d):
             row=next(e['row'] for e in r.projects[d['project']] if e['number']==d['number'])
             b=open_excel(app,snapshot)
             try:
-                if d.get('amendment'):
+                if correcting:
+                    from .date_change import write_registry_date
+                    write_registry_date(app,b,r,row,d['date'])
+                elif d.get('amendment'):
                     sheet=b.Worksheets(r.sheet)
                     for key,value in (('mass',float(v.mass)),('connections',v.connections)):
                         cell=sheet.Cells(row,r.columns[key])
@@ -381,13 +394,19 @@ def _prepare(d):
     staged=read_registry(snapshot)
     if d['new'] or d.get('amendment'):
         verify_registry(registry,snapshot,d['project'],d['number'],v,date.fromisoformat(d['date']),
-                        amend=bool(d.get('amendment')))
+                        amend=bool(d.get('amendment')),date_facts=d['facts'] if correcting else None)
     report('Word и Excel формируют документы паспорта')
-    out=office.render(model.profile(d['cfg'],d['project']),p,staged,row,v,d['facts'],outputs,d['cfg'].get('training',False))
+    if correcting:
+        from .date_change import prepare_documents
+        out=prepare_documents(d,outputs,p.object_name)
+        appendix=next(x['path'] for x in out if x['role']=='appendix')
+        accounting=prepare_candidates(d,date_appendix=appendix)
+    else:
+        out=office.render(model.profile(d['cfg'],d['project']),p,staged,row,v,d['facts'],outputs,d['cfg'].get('training',False))
     save(run/'prepared.json',{'plan_seal':d['seal'],'outputs':out,'output_fingerprints':pins([o['path'] for o in out]),'registry':str(snapshot),'row':row,'snapshot_sha256':sha(snapshot),'accounting':accounting})
     return {'status':'PASS','folder':str(outputs),'files':len(out)}
 
-def verify_registry(original,after,project,number,vom,expected_date=None,*,amend=False):
+def verify_registry(original,after,project,number,vom,expected_date=None,*,amend=False,date_facts=None):
     r0=read_registry(original);r1=read_registry(after)
     entries=[e for e in r1.projects[project] if e['number']==number]
     if len(entries)!=1 or sum(map(len,r1.projects.values()))!=sum(map(len,r0.projects.values()))+(0 if amend else 1):
@@ -397,7 +416,17 @@ def verify_registry(original,after,project,number,vom,expected_date=None,*,amend
     if amend:
         old,=[entry for entry in r0.projects[project] if entry['number']==number]
         if old['row']!=e['row']:raise Stop('Изменилась строка исправляемого паспорта.')
-        editable={r0.columns['mass'],r0.columns['connections']}
+        if date_facts is None:
+            editable={r0.columns['mass'],r0.columns['connections']}
+        else:
+            from .registry_dates import MAP,row_dates
+            cols=model.columns(r0)
+            editable={cols[name] for name in MAP.values()}
+            cached=load_book(after,values=True)
+            try:
+                if row_dates(cached,r1,e['row'])!={key:date_facts[key] for key in MAP}:
+                    raise Stop('Не подтверждены даты исправленной строки реестра.')
+            finally:cached.close()
     if abs(Decimal(str(e['mass']))-vom.mass)>Decimal('.000001') or e['connections']!=vom.connections:raise Stop('Неверные масса/соединения новой строки.')
     if expected_date is not None:
         actual=e['date'].date() if isinstance(e['date'],datetime) else e['date']
@@ -453,7 +482,8 @@ def verify(path,preview=False):
     if not prepared.get('output_fingerprints'):
         raise Stop('Комплект подготовлен предыдущей версией. Повторите подготовку новой заявкой.')
     verify_pins(prepared['output_fingerprints'])
-    report=office.verify_documents(prepared['outputs'],d['number'],d['cfg'].get('training',False))
+    options={'draft':False} if d.get('date_change') else {}
+    report=office.verify_documents(prepared['outputs'],d['number'],d['cfg'].get('training',False),**options)
     hashes=pins([o['path'] for o in prepared['outputs']])
     checked_summaries=[item['file'] for item in report if item.get('owner_uzk_summary')]
     if any(hashes[path]!=prepared['output_fingerprints'][path] for path in checked_summaries):
@@ -530,7 +560,7 @@ def confirm(path,responsible,reviewed,approved=False,current_control=False,direc
     confirmation={'plan_seal':d['seal'],'verified_sha256':sha(run/'verified.json'),'responsible':responsible,
                   'reviewed':reviewed is True,'direct_issue_confirmed':direct_issue is True,
                   'approved':approved is True,'created_at':datetime.now(timezone.utc).isoformat()}
-    if d['facts'].get('owner_confirmation_required'):
+    if d['facts'].get('owner_confirmation_required') and not d.get('date_change'):
         if current_control is not True:raise Stop('Явно подтвердите выполненный текущий контроль. Старый образец не является подтверждением.')
         from .owner_control import declaration
         confirmation['current_control']=declaration(d,confirmation['verified_sha256'])
@@ -584,7 +614,7 @@ def release(path):
     preparation=verified.get('owner_uzk_preparation',{})
     verify_pins(preparation)
     release_options={}
-    if d['facts'].get('owner_confirmation_required'):
+    if d['facts'].get('owner_confirmation_required') and not d.get('date_change'):
         from .owner_control import require_declaration
         require_declaration(d,confirmation)
         summaries=[item['path'] for item in prepared['outputs'] if item.get('owner_uzk_summary')]
@@ -596,7 +626,15 @@ def release(path):
         check_release_graphics(prepared['outputs'])
     verify_pins(verified['fingerprints'])
     output=run/'release';output.mkdir(exist_ok=False)
-    files=office.release_copies(prepared['outputs'],output,d['cfg'].get('training',False),**release_options)
+    if d.get('date_change'):
+        files=[]
+        for item in prepared['outputs']:
+            src=Path(item['path']);dst=output/src.name
+            shutil.copyfile(src,dst)
+            if sha(dst)!=verified['fingerprints'][str(src)]:raise Stop('Изменилась проверенная копия документа.')
+            files.append({**item,'path':str(dst)})
+    else:
+        files=office.release_copies(prepared['outputs'],output,d['cfg'].get('training',False),**release_options)
     office.verify_documents(files,d['number'],d['cfg'].get('training',False),draft=False)
     # Only the FINAL, unwatermarked release copies enter the printable PDF.
     # A failed native Office export stops before any registry modification.
@@ -626,6 +664,16 @@ def commit(path,release_result):
             or not (confirmation.get('reviewed') is True or confirmation.get('direct_issue_confirmed') is True)):
         raise Stop('Нет действительного подтверждения выпуска.')
     verify_pins(verified['fingerprints']);v=model.visible_vom(d['vom'])
+    if d.get('date_change'):
+        if confirmation.get('approved') is not True:
+            raise Stop('Нет подтверждения изменения даты паспорта.')
+        from .coordinated import commit as commit_accounting
+        try:
+            return commit_accounting(d,prepared,released,confirmation,d['facts'])
+        except Exception:
+            journal=registry.parent/'.vzmk-operations'/d['id']/'journal.json'
+            if journal.is_file():recover(journal)
+            raise
     approved_facts=d['facts']|{'documents_reviewed':confirmation.get('reviewed') is True,
                                'direct_issue_confirmed':confirmation.get('direct_issue_confirmed') is True}
     if d['facts'].get('simple_ui'):
@@ -731,6 +779,8 @@ def post_commit_context(journal):
             or str(plan.parent)!=d['run'] or s['registry']!=d['registry']
             or s['registry']!=d['cfg']['registry'] or s['target']!=d['target']):
         raise Stop('Пути транзакции не совпадают с защищённым планом.')
+    if s.get('previous_target')!=(d.get('date_change') or {}).get('previous_target'):
+        raise Stop('Прежний путь документа не совпадает с защищённым планом.')
     registry=Path(s['registry'])
     if not registry.is_absolute() or journal!=registry.parent/'.vzmk-operations'/s['id']/'journal.json':
         raise Stop('Журнал вне папки операций выбранного реестра.')
@@ -789,6 +839,12 @@ def readback(journal):
             r=read_registry(registry)
             found=[e for e in r.projects[d['project']] if e['number']==d['number']]
             if len(found)!=1 or b.Worksheets(r.sheet).Cells(found[0]['row'],r.columns['number']).Value2!=d['number']:raise Stop('Excel: новая строка не подтверждена.')
+            if d.get('date_change'):
+                from .history_binding import appendix_accounting
+                expected=d['amendment']['quantities']
+                appendix=target/(model.filename(d['number'])+' - appendix.xlsx')
+                if appendix_accounting(appendix,found[0])['quantities']!=expected:
+                    raise Stop('После изменения даты исходный состав отгрузки не совпал.')
         finally:b.Close(SaveChanges=False)
     from .service_archive import operation_evidence
     released=read(operation_evidence(journal,s,names=('release.json',))['release.json'])

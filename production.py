@@ -16,6 +16,9 @@ def task(name,request):
         from production_app.draft_package import prepare_draft
         return prepare_draft(**request)
     if name=='check':return core.plan(**request)
+    if name=='check-date':
+        from production_app.date_change import plan
+        return plan(**request)
     if name=='prepare':return core.prepare(**request)
     if name=='verify':return core.verify(**request)
     if name=='preview':return core.preview(**request)

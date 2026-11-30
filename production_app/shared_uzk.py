@@ -150,7 +150,7 @@ def planned_control(path,project,vom):
             'registry_remaining':rec['remaining'] if rec else None,
             'uzk_quantity':required,
             'matched':bool(rec),
-            'manual_limit':quantity if not rec else 0,
+            'manual_limit':quantity-required,
             'registry_rows':list(rec['rows']) if rec else [],
         }
     return output

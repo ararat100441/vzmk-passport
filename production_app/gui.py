@@ -202,7 +202,8 @@ class App:
         # Existing commands and callbacks are preserved.
         for text,command in [('Фактические результаты',self.fact_dialog),
                              ('Открыть документы',self.open_documents),
-                             ('Добавить марки в паспорт',self.add_marks)]:
+                             ('Добавить марки в паспорт',self.add_marks),
+                             ('Изменить дату паспорта',self.change_passport_date)]:
             ttk.Button(tools,text=text,command=command).pack(
                 side='left',padx=(0,8),pady=2)
 
@@ -351,12 +352,12 @@ class App:
                             shipment_quantities(vom),allow_manual=True)[0]
 
     def synchronized_facts(self):
-        from .shared_uzk import current_design_quantity,find_shared_uzk
+        from .shared_uzk import find_shared_uzk
         from .catalog_assignments import current_assignments
         from .shipment_sync import synchronize
         from .geometry_selection import GeometrySelection
-        from .automatic_acts import (find_approved_geometry,has_manual_geometry,
-                                     manual_dimensions,requires_geometry_catalog)
+        from .automatic_acts import (find_approved_geometry,has_manual_geometry,current_geometry_inputs,
+                                     manual_dimensions,length_multiplier,requires_geometry_catalog)
         v=model.visible_vom(self.vom.get())
         source=find_shared_uzk(self.cfg,require=True)
         plan=self.control_for_shipment(source,v)
@@ -365,16 +366,19 @@ class App:
             assignments=current_assignments(profile['catalog'],profile['catalog_sha256'],plan)
         saved=self.project_facts(v)
         data=synchronize(saved,self.project.get(),self.number.get(),self.cfg.get('training',False),plan,assignments)
-        positive=[row for row in data['marks'] if current_design_quantity(row,plan[row['mark']])]
-        for row in positive:
-            if has_manual_geometry(row):
+        registry,manual=current_geometry_inputs(data['marks'],plan)
+        for row in data['marks']:length_multiplier(row)
+        for row in registry:
+            if row['uzk_quantity'] and has_manual_geometry(row):
                 manual_dimensions(row)
-        if requires_geometry_catalog(positive):
+        for row in manual:
+            if row['uzk_quantity']:manual_dimensions(row)
+        if requires_geometry_catalog(registry):
             geometry=find_approved_geometry(self.cfg,require=True)
             selection=GeometrySelection(geometry,self.cfg,self.project.get())
-            for row in positive:
-                if not has_manual_geometry(row):
-                    row['standard']=selection.resolve(row['mark'],row['profile'],saved_standard=row['standard'])
+            for original,row in zip(data['marks'],registry):
+                if row['uzk_quantity'] and not has_manual_geometry(row):
+                    original['standard']=selection.resolve(row['mark'],row['profile'],saved_standard=row['standard'])
         self.cfg['uzk_registry']=str(source);self.cfg['use_shared_uzk']=True
         return data
 
@@ -482,6 +486,53 @@ class App:
                                  draft_rows=draft,draft_indices=saved['indices'] if saved else None,
                                  on_accept=select_mode)
         except Exception as exc:self.error(exc)
+
+    def change_passport_date(self):
+        if self.active:return
+        project,number=self.project.get(),self.number.get()
+        try:
+            if self.new.get() or not number:
+                raise Stop('Снимите «Новый паспорт» и выберите выпущенный номер.')
+            registry=model.read_registry(self.cfg['registry'])
+            matches=[e for e in registry.projects.get(project,[]) if e['number']==number]
+            if len(matches)!=1:raise Stop('Не найден единственный выпущенный паспорт.')
+            old=matches[0]['date']
+            if isinstance(old,datetime):old=old.date()
+            if not isinstance(old,date):raise Stop('В реестре нет текущей даты паспорта.')
+        except Exception as exc:
+            self.error(exc);return
+        window=tk.Toplevel(self.root);window.title('Изменить дату паспорта')
+        window.transient(self.root);window.grab_set()
+        ttk.Label(window,text=f'Паспорт №{number}\nТекущая дата {old:%d.%m.%Y}').pack(anchor='w',padx=12,pady=10)
+        ttk.Label(window,text='Новая дата, ДД.ММ.ГГГГ').pack(anchor='w',padx=12)
+        day=tk.StringVar(value=old.strftime('%d.%m.%Y'))
+        entry=ttk.Entry(window,textvariable=day,width=16);entry.pack(anchor='w',padx=12,pady=5)
+        buttons=ttk.Frame(window);buttons.pack(padx=12,pady=10)
+
+        def begin():
+            from .date_change import checked_day
+            try:new=datetime.strptime(day.get().strip(),'%d.%m.%Y').date()
+            except ValueError:
+                self.error('Укажите новую дату в формате ДД.ММ.ГГГГ.',parent=window);return
+            keep=False
+            if new.year!=old.year:
+                keep=messagebox.askyesno('Изменился календарный год',
+                    f'Новая дата {new:%d.%m.%Y}. Сохранить исходный номер {number}?',parent=window)
+                if not keep:return
+            try:checked_day(new.isoformat(),old,keep_number=keep)
+            except Stop as exc:
+                self.error(exc,parent=window);return
+            window.destroy();self.invalidate()
+            self.run('check-date',{'cfg':self.cfg,'project':project,'number':number,
+                                   'new_date':new.isoformat(),'keep_number':keep},self.date_checked)
+
+        ttk.Button(buttons,text='Подтвердить',command=begin).pack(side='left',padx=4)
+        ttk.Button(buttons,text='Отмена',command=window.destroy).pack(side='left',padx=4)
+        entry.focus_set();entry.selection_range(0,'end')
+
+    def date_checked(self,result):
+        self.plan=result['plan']
+        self.run('prepare',{'path':self.plan},self.prepared)
 
     def choose_vom(self):
         self.choose(self.vom,False)
@@ -916,20 +967,24 @@ class App:
             'Старые результаты контроля не переносятся.'
         ),wraplength=1090).pack(anchor='w',padx=10,pady=6)
         ttk.Label(d,text='Марка и расчётное количество УЗК заполняются из ВОМ и общего реестра. Профиль и № АКЗ — из справочника проекта. Редактирование: двойной щелчок. Старые заключения контроля автоматически не назначаются.').pack(pady=4)
-        cols=('mark','profile','akz','uzk_quantity','standard','uzk_length_mm','uzk_thickness_mm')
+        cols=('mark','profile','akz','uzk_quantity','standard','uzk_length_mm','uzk_thickness_mm','uzk_length_multiplier')
         headings={'mark':'Марка','profile':'Профиль',
                   'akz':'№ АКЗ','uzk_quantity':'УЗК, шт','standard':'ГОСТ / НД',
-                  'uzk_length_mm':'L вручную, мм','uzk_thickness_mm':'S вручную, мм'}
+                  'uzk_length_mm':'L вручную, мм','uzk_thickness_mm':'S вручную, мм',
+                  'uzk_length_multiplier':'Множитель длины'}
         table_frame=ttk.Frame(d)
         table_frame.pack(fill='both',expand=True,padx=10)
         grid=ttk.Treeview(table_frame,columns=cols,show='headings',height=12)
         for key in cols:
             grid.heading(key,text=headings[key])
-            grid.column(key,width=105 if key in ('akz','uzk_quantity','uzk_length_mm','uzk_thickness_mm')
+            grid.column(key,width=125 if key=='uzk_length_multiplier' else 105 if key in ('akz','uzk_quantity','uzk_length_mm','uzk_thickness_mm')
                         else 240)
         y=ttk.Scrollbar(table_frame,orient='vertical',command=grid.yview)
         grid.configure(yscrollcommand=y.set)
         y.pack(side='right',fill='y')
+        horizontal=ttk.Scrollbar(table_frame,orient='horizontal',command=grid.xview)
+        grid.configure(xscrollcommand=horizontal.set)
+        horizontal.pack(side='bottom',fill='x')
         grid.pack(side='left',fill='both',expand=True)
         old={str(r['mark']):dict(r) for r in saved.get('marks',[])}
         # Data not displayed in this simple table stays intact internally.
@@ -955,6 +1010,7 @@ class App:
                 str(previous.get('standard') or ''),
                 str(previous.get('uzk_length_mm') or '') if amount else '',
                 str(previous.get('uzk_thickness_mm') or '') if amount else '',
+                str(previous.get('uzk_length_multiplier',1)),
             ]
             grid.insert('','end',values=values)
         ttk.Label(
@@ -1213,8 +1269,9 @@ class App:
             else:
                 akz_notice.configure(text='В справочнике нет подтверждённых '
                     'назначений АКЗ. Выберите действующие виды для марок.')
-        from .automatic_acts import (calculate_design_characteristics,find_approved_geometry,
-                                     has_manual_geometry,manual_dimensions,requires_geometry_catalog)
+        from .automatic_acts import (calculate_current_geometry,find_approved_geometry,current_geometry_inputs,
+                                     apply_length_multipliers,length_multiplier,has_manual_geometry,
+                                     manual_dimensions,requires_geometry_catalog)
         from .geometry_selection import GeometrySelection
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
@@ -1225,6 +1282,9 @@ class App:
 
         def geometry_row(row):
             return {**row,'uzk_quantity':current_design_quantity(row,uzk_plan[row['mark']])}
+
+        def registry_geometry(row):
+            return current_geometry_inputs([row],uzk_plan)[0][0]
 
         selection=None
         tried_selection=False
@@ -1242,7 +1302,7 @@ class App:
         standard_status.pack(fill='x',padx=12,pady=5)
         standard_text=''
         def standard_options(item):
-            row=geometry_row(row_facts(item))
+            row=registry_geometry(row_facts(item))
             if not row['uzk_quantity'] or has_manual_geometry(row):
                 return None
             available=geometry_selection()
@@ -1254,9 +1314,10 @@ class App:
             for item in grid.get_children():
                 vals=list(grid.item(item,'values'))
                 try:
-                    row=geometry_row(row_facts(item))
+                    entered=row_facts(item)
+                    positive=positive or bool(geometry_row(entered)['uzk_quantity'])
+                    row=registry_geometry(entered)
                     if not row['uzk_quantity']:continue
-                    positive=True
                     if has_manual_geometry(row):continue
                     available=geometry_selection()
                     vals[4]=available.resolve(row['mark'],row['profile'],saved_standard=row['standard']) if available else ''
@@ -1269,7 +1330,7 @@ class App:
                 text=('Для добавленных марок УЗК не требуется.' if self.adding_marks()
                       else 'План УЗК — 0. ГОСТ / НД для расчёта УЗК не требуется.')
             if any(row.get('manual_limit') for row in uzk_plan.values()):
-                text+='\nУЗК, шт: двойной щелчок для дополнительного контроля марок, отсутствующих в общем реестре.'
+                text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. Для ручного контроля укажите L и S. Если по марке есть оба вида контроля, реестровая геометрия берётся из Профили.xlsx.'
             if positive and self.adding_marks():
                 text+='\nПри корректировке L и S в таблице относятся к добавляемому контролю.'
             if errors:text+='\n'+'\n'.join(errors)
@@ -1297,19 +1358,27 @@ class App:
                 except Stop as exc:
                     grid.set(item,'uzk_quantity',old)
                     self.error(exc,parent=window)
+            if col==7:
+                try:
+                    grid.set(item,'uzk_length_multiplier',length_multiplier(row_facts(item)))
+                except Stop as exc:
+                    grid.set(item,'uzk_length_multiplier',old)
+                    self.error(exc,parent=window)
             if col in (1,3,4,5,6):update_standards()
             if col==2:refresh_akz()
 
         def preview_geometry(*_):
             current=[]
             try:
-                current=[geometry_row(row_facts(item)) for item in grid.selection()]
+                current=[row_facts(item) for item in grid.selection()]
                 picked={row['mark'] for row in current}
-                auto=selection if requires_geometry_catalog(current) else None
-                parts=calculate_design_characteristics(
-                    replace(v,rows=tuple(r for r in v.rows if r[0] in picked)),{'marks':current},
+                registry,manual=current_geometry_inputs(current,uzk_plan)
+                auto=geometry_selection() if requires_geometry_catalog(registry) else None
+                parts=calculate_current_geometry(
+                    replace(v,rows=tuple(r for r in v.rows if r[0] in picked)),registry,manual,
                     auto.path if auto else None,expected_sha=auto.pin if auto else None,
                     approved_rows=auto.known if auto else None) if current else []
+                parts=apply_length_multipliers(parts,current)
                 suffix='; '.join(r['mark']+': S='+r['thickness_mm']+' мм, L='+r['length_mm']+' мм, '+r['frequency_mhz']+' МГц, '+r['angle_deg']+'°' for r in parts)
             except Stop as exc:suffix=str(exc)
             standard_status.configure(text=standard_text+('\n'+suffix if suffix else ''))
@@ -1317,7 +1386,9 @@ class App:
         def can_edit(item,col):
             choice=uzk_plan[grid.set(item,'mark')]
             if col==3:return bool(choice.get('manual_limit'))
-            if col in (4,5,6):return bool(geometry_row(row_facts(item))['uzk_quantity'])
+            if col==4:return bool(registry_geometry(row_facts(item))['uzk_quantity'])
+            if col in (5,6):return bool(geometry_row(row_facts(item))['uzk_quantity'])
+            if col==7:return True
             return not choice.get('amendment_original')
 
         update_standards()
@@ -1340,10 +1411,13 @@ class App:
                 from .fact_defaults import remember_defaults
                 from .draft_values import preview_values
                 visible=[row_facts(item) for item in grid.get_children()]
-                current=[geometry_row(row) for row in visible]
+                current,manual=current_geometry_inputs(visible,uzk_plan)
+                for row in visible:row['uzk_length_multiplier']=length_multiplier(row)
                 for row in current:
                     if row['uzk_quantity'] and has_manual_geometry(row):
                         manual_dimensions(row)
+                for row in manual:
+                    if row['uzk_quantity']:manual_dimensions(row)
                 if selection and requires_geometry_catalog(current):
                     selection.verify_source()
                     errors=update_standards()
@@ -1604,6 +1678,15 @@ class App:
                 raise Stop('Комплект ещё не прошёл проверку Word/Excel.')
         except Exception as exc:
             self.error(exc);return
+        if d.get('date_change'):
+            old=d['date_change']['old_date']
+            if messagebox.askyesno('Подтверждение изменения даты',
+                f"Паспорт №{d['number']}. Изменить дату {old} на {d['date']}?\n"
+                'Исходный комплект сохраняется в архиве. Остатки УЗК и состав отгрузки сохраняются.',
+                parent=self.root):
+                self.issue()
+            else:self.invalidate()
+            return
         accounting=d.get('accounting') or {}
         message=('Формирование итогового комплекта БЕЗ предварительного PDF.\n'
                  'Объект: '+str(d['project'])+'\n'
@@ -1665,16 +1748,18 @@ class App:
         # The operator explicitly approved either a PDF review or direct issue.
         # No second confirmation is added.
         direct_issue=not bool(self.preview_pdf)
+        d=read(self.plan)
         self.run('confirm',{'path':self.plan,
-                            'responsible':self.facts.get('responsible',''),
+                            'responsible':d['facts'].get('responsible',''),
                             'reviewed':not direct_issue,
                             'direct_issue':direct_issue,
                             'approved':True,
-                            'current_control':True},
+                            'current_control':not bool(d.get('date_change'))},
                  lambda r:self.run('release',{'path':self.plan},self.released))
     def released(self,r):self.run('commit',{'path':self.plan,'release_result':self.result_path},self.committed)
     def committed(self,r):self.run('readback',{'journal':r['journal']},lambda v:self.run('complete',{'journal':r['journal'],'readback_result':self.result_path},self.completed))
     def completed(self,r):
+        correcting=self.plan and read(self.plan).get('date_change')
         if r.get('folder'):
             self.last_output_folder=str(r['folder'])
             self.last_output_project=self.project.get()
@@ -1682,7 +1767,7 @@ class App:
         # Store preferences only for an actually completed production issue.
         # Old protocols, measurement thicknesses, dates and approvals never
         # become facts of the next passport.
-        if r.get('state')=='ГОТОВО' and not self.cfg.get('training') and self.facts.get('kind')=='ACTUAL':
+        if not correcting and r.get('state')=='ГОТОВО' and not self.cfg.get('training') and self.facts.get('kind')=='ACTUAL':
             try:
                 if akz_presets.remember(self.project.get(),self.facts.get('climates',[]),self.facts.get('akz_date')):
                     self.write('Последние климатические показатели и диапазоны слоёв сохранены только для объекта '+self.project.get()+'.')

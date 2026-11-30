@@ -12,7 +12,7 @@ accepted Stage4 rules. Do not silently fall back to an unapproved geometry,
 another standard, the first passport's historical measured outcome or DEV.
 """
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 import re
 
@@ -148,6 +148,56 @@ def manual_dimensions(row):
 def requires_geometry_catalog(rows):
     return any(row.get('uzk_quantity',0) not in (0,'0') and not has_manual_geometry(row)
                for row in rows)
+
+
+def length_multiplier(row):
+    text=str(row.get('uzk_length_multiplier',1)).strip()
+    if re.fullmatch(r'[0-9]+',text):
+        try:
+            value=int(text)
+            if value>0:return value
+        except ValueError:
+            pass
+    raise Stop('УЗК: множитель длины марки '+row['mark']+' должен быть положительным целым числом.')
+
+
+def current_geometry_inputs(rows,plan):
+    registry=[];manual=[]
+    for row in rows:
+        control=plan[row['mark']]
+        count=int(row.get('uzk_manual_requested',0))
+        automatic=control.get('registry_added',control['uzk_quantity'])
+        assigned={**row,'uzk_quantity':automatic}
+        if count and automatic:
+            assigned.update(uzk_length_mm='',uzk_thickness_mm='')
+        registry.append(assigned)
+        manual.append({**row,'uzk_quantity':count})
+    return registry,manual
+
+
+def calculate_current_geometry(vom,registry,manual,geometry,**kwargs):
+    for row in manual:
+        if row['uzk_quantity']:manual_dimensions(row)
+    ordered=defaultdict(list)
+    for origin,rows,path,options in (('REGISTRY',registry,geometry,kwargs),('MANUAL',manual,None,{})):
+        if any(row['uzk_quantity'] for row in rows):
+            for part in calculate_design_characteristics(vom,{'marks':rows},path,**options):
+                ordered[part['mark']].append({**part,'control_source':origin,'control_quantity':part['quantity']})
+    return [part for mark in dict.fromkeys(str(r[0]).strip() for r in vom.rows) for part in ordered[mark]]
+
+
+def apply_length_multipliers(parts,rows):
+    factors={row['mark']:length_multiplier(row) for row in rows}
+    result=[]
+    for part in parts:
+        original=part.get('base_length_mm',part['length_mm'])
+        factor=factors[part['mark']]
+        raw=_decimal(original,'L марки '+part['mark'])
+        with localcontext() as context:
+            context.prec=max(context.prec,len(raw.as_tuple().digits)+len(str(factor)))
+            length=_string_decimal(_decimal(raw*factor,'итоговая L марки '+part['mark']))
+        result.append({**part,'base_length_mm':original,'length_multiplier':factor,'length_mm':length})
+    return result
 
 
 def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=None,
