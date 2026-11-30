@@ -15,7 +15,8 @@ def synchronize(saved,project,number,training,plan,assignments):
             'akz':previous.get('akz') if previous.get('akz') not in (None,'') else assigned.get('akz',''),
             'paint':previous.get('paint') or assigned.get('paint',''),
             'standard':previous.get('standard',''),
-            'uzk_quantity':control['uzk_quantity']+extra,'uzk_manual_requested':extra})
+            'uzk_quantity':control['uzk_quantity']+extra,'uzk_manual_requested':extra,
+            'uzk_length_multiplier':previous.get('uzk_length_multiplier',control.get('uzk_length_multiplier',1))})
     draft=save_screen_draft(saved,project,number,training,visible,
         {r['mark']:{'paint':r.get('paint','')} for r in visible},
         deepcopy((saved or {}).get('akz_drafts',{})))

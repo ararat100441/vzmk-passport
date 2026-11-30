@@ -953,7 +953,7 @@ class App:
         back_button=ttk.Button(footer,text='← Назад',
                                command=lambda:go_back())
         back_button.pack(side='right',padx=6)
-        d=self.scroll_content(window)
+        d=self.scroll_content(window,fit_width=True)
         ttk.Label(d,text=(
             'Дата начала изготовления одинакова во всех паспортах проекта '
             'и берётся из его первого паспорта в реестре ВЗМК. '
@@ -961,7 +961,8 @@ class App:
             'определяются по соответствующим текущим данным и формулам. '
             'Старые результаты контроля не переносятся.'
         ),wraplength=1090).pack(anchor='w',padx=10,pady=6)
-        ttk.Label(d,text='Марка и расчётное количество УЗК заполняются из ВОМ и общего реестра. Профиль и № АКЗ — из справочника проекта. Редактирование: двойной щелчок. Старые заключения контроля автоматически не назначаются.').pack(pady=4)
+        ttk.Label(d,text='Марка и расчётное количество УЗК заполняются из ВОМ и общего реестра. Профиль и № АКЗ — из справочника проекта. Редактирование: двойной щелчок. Старые заключения контроля автоматически не назначаются.',
+                  wraplength=1060).pack(anchor='w',padx=10,pady=4)
         cols=('mark','profile','akz','uzk_quantity','standard','uzk_length_mm','uzk_thickness_mm','uzk_length_multiplier')
         headings={'mark':'Марка','profile':'Профиль',
                   'akz':'№ АКЗ','uzk_quantity':'УЗК, шт','standard':'ГОСТ / НД',
@@ -970,10 +971,9 @@ class App:
         table_frame=ttk.Frame(d)
         table_frame.pack(fill='both',expand=True,padx=10)
         grid=ttk.Treeview(table_frame,columns=cols,show='headings',height=12)
-        for key in cols:
+        for key,width in zip(cols,(125,190,65,85,150,115,115,135)):
             grid.heading(key,text=headings[key])
-            grid.column(key,width=125 if key=='uzk_length_multiplier' else 105 if key in ('akz','uzk_quantity','uzk_length_mm','uzk_thickness_mm')
-                        else 240)
+            grid.column(key,width=width,stretch=False)
         y=ttk.Scrollbar(table_frame,orient='vertical',command=grid.yview)
         grid.configure(yscrollcommand=y.set)
         y.pack(side='right',fill='y')
@@ -1005,7 +1005,7 @@ class App:
                 str(previous.get('standard') or ''),
                 str(previous.get('uzk_length_mm') or '') if amount else '',
                 str(previous.get('uzk_thickness_mm') or '') if amount else '',
-                str(previous.get('uzk_length_multiplier',1)),
+                str(previous.get('uzk_length_multiplier',choice.get('uzk_length_multiplier',1))),
             ]
             grid.insert('','end',values=values)
         ttk.Label(
@@ -1322,7 +1322,7 @@ class App:
                   'Проверьте соответствие проекту. Если подбор недоступен, введите L и S вручную '
                   'двойным щелчком по соответствующим ячейкам марки. Очистите обе ячейки для автоподбора.')
             if not positive:
-                text=('Для добавленных марок УЗК не требуется.' if self.adding_marks()
+                text=('Новый УЗК не назначен.' if self.adding_marks()
                       else 'План УЗК — 0. ГОСТ / НД для расчёта УЗК не требуется.')
             if any(row.get('manual_limit') for row in uzk_plan.values()):
                 text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. Для ручного контроля укажите L и S. Если по марке есть оба вида контроля, реестровая геометрия берётся из Профили.xlsx.'
@@ -1383,12 +1383,12 @@ class App:
             if col==3:return bool(choice.get('manual_limit'))
             if col==4:return bool(registry_geometry(row_facts(item))['uzk_quantity'])
             if col in (5,6):return bool(geometry_row(row_facts(item))['uzk_quantity'])
-            if col==7:return True
+            if col==7:return bool(row_facts(item)['uzk_quantity'])
             return not choice.get('amendment_original')
 
         update_standards()
         self.editable(grid,immutable={0},on_change=preview_geometry,choices={4:standard_options},
-                      on_cell_change=changed_standard,can_edit=can_edit)
+                      on_cell_change=changed_standard,can_edit=can_edit,advance=(3,5,6,7))
         grid.bind('<<TreeviewSelect>>',preview_geometry)
         refresh_akz()
 
@@ -1484,16 +1484,29 @@ class App:
         window.protocol('WM_DELETE_WINDOW',go_back)
         window.bind('<Escape>',lambda event:go_back())
 
-    def editable(self,tree,immutable=set(),on_change=None,choices=None,on_cell_change=None,can_edit=None):
+    def editable(self,tree,immutable=set(),on_change=None,choices=None,on_cell_change=None,can_edit=None,
+                 advance=()):
         tree._pending_editor_commit=None
         def edit(event):
             item=tree.identify_row(event.y);column=tree.identify_column(event.x)
             if not item or not column:return
-            col=int(column[1:])-1
-            if col in immutable or (can_edit and not can_edit(item,col)):return
+            open_cell(item,int(column[1:])-1)
+
+        def open_cell(item,col,*,reveal=False):
             pending=tree._pending_editor_commit
             if pending is not None:pending()
-            x,y,w,h=tree.bbox(item,column)
+            if col<0 or col in immutable or (can_edit and not can_edit(item,col)):return False
+            column=f'#{col+1}'
+            if reveal:
+                widths=[tree.column(key,'width') for key in tree['columns']]
+                pos=sum(widths[:col])
+                box=tree.bbox(item,column)
+                if not box or box[0]<0 or box[0]+box[2]>tree.winfo_width():
+                    tree.xview_moveto(pos/sum(widths))
+                    tree.update_idletasks()
+            box=tree.bbox(item,column)
+            if not box:return False
+            x,y,w,h=box
             if col in (choices or {}):
                 options=choices[col](item)
                 if options is None:return
@@ -1507,14 +1520,15 @@ class App:
             else:
                 entry=ttk.Entry(tree);entry.insert(0,tree.item(item,'values')[col])
             entry.place(x=x,y=y,width=w,height=h);entry.focus_set()
+            if col in advance:entry.selection_range(0,'end')
             def done(e=None):
                 if not entry.winfo_exists():return
                 values=list(tree.item(item,'values'))
                 old=values[col]
                 values[col]=entry.get()
                 tree.item(item,values=values)
-                entry.destroy()
                 tree._pending_editor_commit=None
+                entry.destroy()
                 if on_cell_change:on_cell_change(item,col,old,values[col])
                 if on_change:on_change()
             tree._pending_editor_commit=done
@@ -1529,8 +1543,17 @@ class App:
                     if entry.tk.getboolean(entry.tk.call('winfo','ismapped',popup)):return
                     done()
                 entry.after_idle(finish_unposted)
-            entry.bind('<Return>',done);entry.bind('<FocusOut>',lost_focus)
+            def next_cell(_):
+                done()
+                for target in advance[advance.index(col)+1:]:
+                    if open_cell(item,target,reveal=True):break
+                else:tree.focus_set()
+                return 'break'
+            entry.bind('<Return>',next_cell if col in advance else done)
+            if col in advance:entry.bind('<Tab>',next_cell)
+            entry.bind('<FocusOut>',lost_focus)
             if col in (choices or {}):entry.bind('<<ComboboxSelected>>',done)
+            return True
         tree.bind('<Double-1>',edit)
 
     def catalog(self):

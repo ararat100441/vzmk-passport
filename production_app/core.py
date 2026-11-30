@@ -212,9 +212,11 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
                 row.setdefault('uzk_length_multiplier',old.get('uzk_length_multiplier',1))
         current_rows=[{**row,'uzk_quantity':current_design_quantity(row,expected[row['mark']])}
                       for row in facts['marks']]
-        needs_design={row['mark'] for row in current_rows if row['uzk_quantity']}
-        geometry_facts={'marks':[row for row in current_rows if row['mark'] in needs_design]}
-        geometry_vom=replace(delta,rows=tuple(row for row in delta.rows if row[0] in needs_design))
+        # New manual control may cover retained VOM rows. The pinned plan
+        # still limits new registry geometry and debits to additions.
+        geometry_vom=v if shared_uzk is not None else delta
+        geometry_marks={row[0] for row in geometry_vom.rows}
+        geometry_facts={'marks':[row for row in current_rows if row['mark'] in geometry_marks]}
     for row in facts['marks']:
         row['uzk_length_multiplier']=length_multiplier(row)
     manual=any(has_manual_geometry(row) and row.get('uzk_quantity') not in (0,'0')

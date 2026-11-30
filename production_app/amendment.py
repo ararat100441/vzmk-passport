@@ -239,7 +239,9 @@ def control_plan(source,project,delta,facts,original_quantities,final_quantities
         historical_auto=registry_count-refund
         historical=historical_auto+manual_count
         added=extra.get(mark,{}).get('uzk_quantity',0)
-        limit=extra.get(mark,{}).get('manual_limit',0) if allow_manual else 0
+        # Only items outside the retained control and the new registry plan
+        # are available for manual inspection, including retained VOM rows.
+        limit=final_quantities.get(mark,0)-historical-added if allow_manual else 0
         replacement_min=additions.get(mark,0) if refund else 0
         if added+limit<replacement_min:
             raise Stop(f'УЗК: удаляемые и добавляемые строки марки {mark} меняют объём '
@@ -249,6 +251,7 @@ def control_plan(source,project,delta,facts,original_quantities,final_quantities
             plan[mark]={'uzk_quantity':historical+added,'registry_retained':historical_auto,
                         'manual_retained':manual_count,'registry_added':added,'manual_limit':limit,
                         'replacement_min':replacement_min,
+                        'uzk_length_multiplier':row.get('uzk_length_multiplier',1),
                         'amendment_original':bool(historical) or not added}
     return plan|{m:{**rec,'registry_added':rec['uzk_quantity']} for m,rec in extra.items() if m not in plan},extra,refunds
 

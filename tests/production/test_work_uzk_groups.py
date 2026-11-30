@@ -14,7 +14,8 @@ from production_app.automatic_acts import calculate_design_characteristics
 from production_app.gui import App
 from production_app.highlighted_reference import _normalize_design, create_uzk_copy
 from production_app.native_acts import native_rows
-from production_app.shared_uzk import HEADERS, current_design_quantity
+from production_app.shared_uzk import HEADERS, current_design_quantity, verify_planned_quantities
+from production_app.shipment_sync import synchronize
 from production_app.storage import Stop
 from test_highlighted_reference import uzk_first
 
@@ -27,6 +28,29 @@ def historical_part(length, thickness, *, origin='REGISTRY', quantity=1, segment
 
 
 class RepeatedAmendmentGeometry(unittest.TestCase):
+    def test_retained_mark_can_assign_uninspected_items_without_registry_debit(self):
+        facts={'marks':[{'mark':'M','uzk_quantity':1,'uzk_registry_quantity':0,
+                         'uzk_manual_quantity':1}]}
+        shipment=SimpleNamespace(rows=())
+        plan,debits,refunds=control_plan(None,'P',shipment,facts,{'M':3},{'M':3},allow_manual=True)
+        self.assertEqual((plan['M']['uzk_quantity'],plan['M']['manual_limit']),(1,2))
+        for quantity,requested in ((0,0),(4,3)):
+            with self.assertRaises(Stop):
+                verify_planned_quantities({'marks':[{'mark':'M','uzk_quantity':quantity,
+                    'uzk_manual_requested':requested}]},plan,accept_manual=True)
+        updated={'mark':'M','uzk_quantity':3,'uzk_manual_requested':2}
+        verify_planned_quantities({'marks':[updated]},plan,accept_manual=True)
+        self.assertEqual((updated['uzk_registry_quantity'],updated['uzk_manual_quantity']),(0,3))
+        self.assertEqual((debits,refunds),({},{}))
+
+    def test_amendment_draft_keeps_issued_factor_if_initial_synchronization_stopped(self):
+        old={'marks':[{'mark':'M','uzk_quantity':1,'uzk_length_multiplier':3}]}
+        plan,_,_=control_plan(None,'P',SimpleNamespace(rows=()),old,{'M':2},{'M':2},allow_manual=True)
+        draft=synchronize({},'P','2/2026',True,plan,{})
+        self.assertEqual(draft['marks'][0]['uzk_length_multiplier'],3)
+        edited=synchronize({'marks':[{'mark':'M','uzk_length_multiplier':2}]},'P','2/2026',True,plan,{})
+        self.assertEqual(edited['marks'][0]['uzk_length_multiplier'],2)
+
     def test_new_registry_unit_uses_its_own_measurement_and_retains_prior_groups(self):
         previous=[historical_part('75','8',origin='MANUAL'),historical_part('155','6')]
         facts={'marks':[{'mark':'M','uzk_quantity':2,'uzk_registry_quantity':1,'uzk_manual_quantity':1}],
