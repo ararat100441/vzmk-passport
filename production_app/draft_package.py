@@ -119,8 +119,9 @@ def _day(value):
 
 
 def _quality(source,target,number,dates,vom):
+    from .numbering import PASSPORT_PATTERN
     doc=Document(source);t=doc.tables[0]
-    run=_one_highlighted_cell(t,1,9,r'[1-9]\d*/20\d\d');old=run.text
+    run=_one_highlighted_cell(t,1,9,PASSPORT_PATTERN);old=run.text
     _fill_highlighted(run,number)
     mass=f'{vom.mass:,.2f}'.replace(',',' ').replace('.',',')
     _fill_highlighted(_one_highlighted_cell(t,16,6,r'[\d\s]+,\d\d'),mass)

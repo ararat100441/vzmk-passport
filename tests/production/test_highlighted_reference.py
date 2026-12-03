@@ -333,13 +333,13 @@ class FirstPassportCopiedFields(unittest.TestCase):
         create_uzk_copy(self.uzk,out,number='11/2026',uzk_date='2026-10-20',design_rows=[{'mark':'M','length_mm':'1280','thickness_mm':'5','frequency_mhz':'5','angle_deg':'70'}])
         self.assertFalse(list(Document(out).tables[0].rows[5]._tr.iter(qn('w:highlight'))))
 
-    def test_other_passport_number_series_keep_existing_generator(self):
+    def test_series_is_accepted_for_the_same_vik_layout(self):
         doc=Document(self.vik)
         for control in doc.element.body.iter(qn('w:sdt')):
             tag=control.find(qn('w:sdtPr')).find(qn('w:tag')).get(qn('w:val'))
-            if tag=='PASSPORT_NO':list(control.iter(qn('w:t')))[0].text='1/1/2026'
+            if tag=='PASSPORT_NO':list(control.iter(qn('w:t')))[0].text='1/Б-1/2026'
         doc.save(self.vik)
-        self.assertFalse(supports_vik_first(self.vik))
+        self.assertTrue(supports_vik_first(self.vik))
 
 
 if __name__=='__main__':

@@ -7,6 +7,7 @@ from passport_app.registry import read_registry,Project
 from passport_app.excel import load_book
 from passport_app.vom import read_vom
 from .storage import Stop,safe,contained,sha,save,local_root
+from .numbering import PASSPORT_NUMBER
 
 HEADERS={'NUMBER':'№ паспорта','CONTRACT':'Договор №','CUSTOMER':'Заказчик','OBJECT':'Наименование объекта','CIPHER':'шифр КМД','MASS':'Масса кг',
     'START_DATE':'Дата начала','END_DATE':'Дата окончания','KM':'КМ Организация и шифр','KMD_COMPANY':'КМД Организация','STEEL':'Марка стали',
@@ -24,9 +25,10 @@ def columns(registry):
     finally:w.close()
 
 def parse_number(value):
-    m=re.fullmatch(r'([1-9]\d*)/(?:([1-9]\d*)/)?(20\d{2})',str(value))
-    if not m:raise Stop('Номер должен иметь формат N/YYYY или N/S/YYYY: '+str(value))
-    return int(m[1]),m[2],m[3]
+    value=str(value)
+    if not PASSPORT_NUMBER.fullmatch(value):raise Stop('Номер должен иметь формат N/YYYY или N/S/YYYY: '+value)
+    ordinal,*series,year=value.split('/')
+    return int(ordinal),(series[0] if series else None),year
 
 def number(n,series,year):return f'{n}/'+(series+'/' if series else '')+year
 def filename(value):parse_number(value);return value.replace('/','_')
@@ -72,7 +74,10 @@ def select(registry,name):
     for (previous,prev_entry),(current,entry) in zip(parsed,parsed[1:]):
         if current[2]<previous[2]:
             raise Stop(f"КОНФЛИКТ ГОДА {name}: строки {prev_entry['row']} ({prev_entry['number']}) и {entry['row']} ({entry['number']}).")
-    if parsed[0][0][0]!=1:raise Stop('Нет единственного первого паспорта '+name)
+    # An explicit series can begin at a higher ordinal in the registry
+    # for this object/contract. Use its earliest registered passport as source.
+    if parsed[0][0][0]!=1 and parsed[0][0][1] is None:
+        raise Stop('Нет единственного первого паспорта '+name)
     start=parsed[0][1]
     (last_ordinal,last_series,last_year),last=parsed[-1]
     if not isinstance(start['date'],(date,datetime)):raise Stop('Не заполнена дата первого паспорта.')

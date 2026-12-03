@@ -28,13 +28,13 @@ from docx.oxml.ns import qn
 
 from .automatic_acts import joint_dimensions,valid_control_group
 from .storage import Stop,sha
+from .numbering import PASSPORT_NUMBER, PASSPORT_PATTERN
 
 VIK_LEFT='НШ, ТШ, СШ соединения '
 VIK_RIGHT=' МП в соответствии'
 UZK_DESIGN_COLS=(0,1,4,5,6)
 UZK_PARTS_PER_ROW=10
 UZK_MAX_MARKS=5000
-SAFE_NUMBER=re.compile(r'^[1-9][0-9]*/20[0-9]{2}$')
 WORD_DATE=re.compile(r'^[0-3][0-9]\.[01][0-9]\.20[0-9]{2}$')
 
 
@@ -46,8 +46,8 @@ def _inputs(source,target,number,control_date):
             or output.exists() or not output.parent.is_dir()):
         raise Stop('DOCX первого паспорта копируется только в НОВЫЙ '
                    'отдельный файл; исходники менять нельзя.')
-    if not isinstance(number,str) or not SAFE_NUMBER.fullmatch(number):
-        raise Stop('Номер акта должен быть взят из реестра ВЗМК (N/YYYY).')
+    if not isinstance(number,str) or not PASSPORT_NUMBER.fullmatch(number):
+        raise Stop('Номер акта должен быть взят из реестра ВЗМК (N/YYYY или N/S/YYYY).')
     if isinstance(control_date,datetime):control_date=control_date.date()
     if isinstance(control_date,date):control_date=control_date.isoformat()
     try: day=date.fromisoformat(control_date)
@@ -215,7 +215,7 @@ def _replace_uzk_heading(document,number,control_date):
         raise Stop('УЗК: не найден единственный заголовок «Акт № ... от».')
     p=matches[0]
     original=p.text
-    match=re.fullmatch(r'Акт № ([0-9]+/20[0-9]{2}) от ([0-9]{2}\.[0-9]{2}\.20[0-9]{2})',
+    match=re.fullmatch(rf'Акт № ({PASSPORT_PATTERN}) от ([0-9]{{2}}\.[0-9]{{2}}\.20[0-9]{{2}})',
                        original)
     if not match:
         raise Stop('УЗК: не распознан исторический номер или дата акта.')
@@ -442,7 +442,7 @@ def supports_vik_first(first):
         matches=sum(1 for p in d.element.body.iter(qn('w:p'))
                     if VIK_LEFT in _plain(p) and VIK_RIGHT in _plain(p))
         return (expected=={'PASSPORT_NO':2,'VIK_DATE':2} and matches==1
-                and all(re.fullmatch(r'[1-9][0-9]*/20[0-9]{2}(?:-1)?',n) for n in number_values))
+                and all(re.fullmatch(rf'{PASSPORT_PATTERN}(?:-1)?',n) for n in number_values))
     except Exception:
         return False
 
@@ -464,7 +464,7 @@ def supports_uzk_first(first):
             ' '.join(c.text for c in t.rows[body_start-1].cells)
             and sum(1 for p in d.paragraphs
                     if re.fullmatch(
-                        r'Акт № [0-9]+/20[0-9]{2} от '
+                        rf'Акт № {PASSPORT_PATTERN} от '
                         r'[0-9]{2}\.[0-9]{2}\.20[0-9]{2}',p.text))==1
         )
     except Exception:

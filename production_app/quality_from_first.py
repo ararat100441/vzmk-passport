@@ -22,7 +22,7 @@ from docx.enum.text import WD_COLOR_INDEX
 from .storage import Stop,sha
 from .highlighted_reference import _save_preserving_parts
 
-NUMBER=re.compile(r'^[1-9][0-9]*(?:/[1-9][0-9]*)?/20[0-9]{2}$')
+from .numbering import ACT_NUMBER, ACT_PATTERN, PASSPORT_NUMBER as NUMBER, PASSPORT_PATTERN
 EXACT_DATE=re.compile(r'^[0-3][0-9]\.[01][0-9]\.20[0-9]{2}$')
 DATE_RUN=re.compile(r'^[0-3][0-9]\.[01][0-9]\.20[0-9]{2}$')
 
@@ -56,8 +56,7 @@ def _one_highlighted_cell(table,row,column,pattern):
     return matches[0]
 
 
-ACT_NUMBER=re.compile(r'^[1-9]\d*/20\d\d(?:-[1-3])?$')
-EXTRA_ACT=re.compile(r'^; Сертификат качества антикоррозийной обработки № ([1-9]\d*/20\d\d(?:-[1-3])?) от \d\d\.\d\d\.20\d\d г\.$')
+EXTRA_ACT=re.compile(rf'^; Сертификат качества антикоррозийной обработки № ({ACT_PATTERN}) от \d\d\.\d\d\.20\d\d г\.$')
 
 
 def is_exact_first_quality(first):
@@ -68,7 +67,7 @@ def is_exact_first_quality(first):
         t=doc.tables[0]
         if len(t.rows)<54:return False
         for row,col,pattern in (
-            (1,9,r'[1-9]\d*/20\d\d'),
+            (1,9,PASSPORT_PATTERN),
             (16,6,r'[\d\s]+,\d\d'),
             (18,8,r'\d\d\.\d\d\.20\d\d'),
         ):
@@ -108,10 +107,10 @@ def _appendix_acts(paragraph,original_number,number,vik,uzk,akz,*,variants=None,
     for extra in list(paragraph.runs):
         match=EXTRA_ACT.fullmatch(extra.text)
         if match:
-            if match[1].split('-')[0]!=original_number:raise Stop('Ссылка АКЗ относится к другому исходному паспорту.')
+            if ACT_NUMBER.fullmatch(match[1])['passport']!=original_number:raise Stop('Ссылка АКЗ относится к другому исходному паспорту.')
             paragraph._p.remove(extra._r)
     numbers=[r for r in runs if ACT_NUMBER.fullmatch(r.text)]
-    if any(r.text.split('-')[0]!=original_number for r in numbers):raise Stop('Ссылки актов относятся к другому исходному паспорту.')
+    if any(ACT_NUMBER.fullmatch(r.text)['passport']!=original_number for r in numbers):raise Stop('Ссылки актов относятся к другому исходному паспорту.')
     dates=[r for r in runs if DATE_RUN.fullmatch(r.text)]
     if len(numbers)!=4 or len(dates)!=4:
         raise Stop('Документ о качестве: нарушены четыре '
@@ -191,7 +190,7 @@ def create_quality_copy(source,target,*,number,end_date,vik_date,
                    'с утверждённым отмеченным образцом.')
     doc=Document(source)
     t=doc.tables[0]
-    num=_one_highlighted_cell(t,1,9,r'[1-9]\d*/20\d\d')
+    num=_one_highlighted_cell(t,1,9,PASSPORT_PATTERN)
     source_number=num.text
     _fill_highlighted(num,number)
     _fill_highlighted(

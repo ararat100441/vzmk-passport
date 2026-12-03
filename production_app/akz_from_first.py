@@ -15,13 +15,13 @@ from xml.etree import ElementTree as ET
 from .storage import Stop
 
 X='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
-NUMBER=re.compile(r'^[1-9][0-9]*(?:/[1-9][0-9]*)?/20[0-9]{2}(?:-[1-3])?$')
-TITLE=re.compile(r'^Приложение № (\d+/20\d\d(?:-[1-3])?) к акту АКЗ № (\d+/20\d\d(?:-[1-3])?)\s+от (\d\d\.\d\d\.20\d\d) г\.$')
+from .numbering import ACT_NUMBER as NUMBER, ACT_PATTERN, PASSPORT_NUMBER
+TITLE=re.compile(rf'^Приложение № ({ACT_PATTERN}) к акту АКЗ № ({ACT_PATTERN})\s+от (\d\d\.\d\d\.20\d\d) г\.$')
 
 
 def act_number(number,variant):
     if type(variant) is not int or variant not in range(4):raise Stop('Неверный вид АКЗ.')
-    if '-' in str(number):raise Stop('Для нумерации АКЗ нужен базовый номер паспорта, без суффикса акта.')
+    if not PASSPORT_NUMBER.fullmatch(number):raise Stop('Для нумерации АКЗ нужен базовый номер паспорта, без суффикса акта.')
     return _number(number)+('-'+str(variant) if variant else '')
 
 
@@ -52,7 +52,7 @@ def is_first_akz(path):
     try:
         c=_cells(path)
         if _two_coat_reference(c) or _three_coat_reference(c):return True
-        return (bool(re.fullmatch(r'\d+(?:/\d+)?/20\d\d(?:-[1-3])?\s+от\s*',
+        return (bool(re.fullmatch(rf'{ACT_PATTERN}\s+от\s*',
                       str(c.get('E4',{}).get('value',''))))
                 and all(c.get(p,{}).get('formula')==f for p,f in (
                     ('G8','E4'),('I8','H4'),('E22','H4-1'),
@@ -66,7 +66,7 @@ def is_first_akz(path):
 
 def _three_coat_reference(c):
     """Recognize the existing E/H/J act, never infer coats from an act suffix."""
-    return (bool(re.fullmatch(r'\d+(?:/\d+)?/20\d\d(?:-[1-3])?\s+от\s*',
+    return (bool(re.fullmatch(rf'{ACT_PATTERN}\s+от\s*',
                              str(c.get('E4',{}).get('value',''))))
             and c.get('H4',{}).get('value') is not None
             and all(str(c.get(col+'17',{}).get('value'))==str(i)
@@ -98,7 +98,7 @@ def _two_coat_reference(c):
     standard=(str(value('E17'))=='1' and str(value('H17'))=='2'
               and value('J17') is None
               and formula('E22')=='I22-1' and formula('I22')=='H4-1')
-    return (bool(re.fullmatch(r'\d+(?:/\d+)?/20\d\d(?:-[1-3])?\s+от\s*',str(value('E4'))))
+    return (bool(re.fullmatch(rf'{ACT_PATTERN}\s+от\s*',str(value('E4'))))
             and (standard or _phosphorit_layout(value,formula))
             and all(formula(p)==f for p,f in (
                 ('G8','E4'),('I8','H4'),('D49','H4'),('E30','E22'),('I30','I22')))
@@ -188,7 +188,7 @@ def fill_first_akz(s,*,number,akz_date,climate):
         raise Stop('АКЗ: число измеренных слоёв не совпадает с исходным актом.')
     if intervals and coats==1 and climate.get('wet_thickness') is None:
         raise Stop('АКЗ: нет текущего измерения мокрой толщины первого слоя.')
-    if not re.fullmatch(r'\d+(?:/\d+)?/20\d\d(?:-[1-3])?\s+от\s*',
+    if not re.fullmatch(rf'{ACT_PATTERN}\s+от\s*',
                         str(s.Range('E4').Value2 or '')):
         raise Stop('АКЗ: изменён исходный номер E4.')
     formulas=[('G8','=E4'),('I8','=H4'),('D49','=H4')]

@@ -104,7 +104,8 @@ def _read_word_identity(path,first_number):
         with ZipFile(path) as z:
             data=z.read('word/document.xml')
         root=ET.fromstring(data)
-        text=''.join((node.text or '') for node in root.iter(_W+'t'))
+        text='\n'.join(''.join(node.text or '' for node in paragraph.iter(_W+'t'))
+                       for paragraph in root.iter(_W+'p'))
     except (BadZipFile, KeyError, ET.ParseError, OSError) as exc:
         raise Stop('Повреждён исторический Word-файл: '+str(path)) from exc
     if not text.strip():
@@ -112,9 +113,11 @@ def _read_word_identity(path,first_number):
     # Some historic Word fields split the number between XML runs. The exact
     # file identity plus the selected project's isolated Passport folder
     # are primary locators; a clearly different 'passport № N/...' blocks.
-    numbers=re.findall(r'(?:№\s*|паспорт\s*)([0-9]+(?:/[0-9]+){1,2})',
+    from .numbering import ACT_NUMBER
+    numbers=re.findall(r'(?:№\s*|паспорт\s*)([0-9][\w.-]*(?:/[\w.-]+)+)',
                        text,flags=re.I)
-    if numbers and first_number not in numbers:
+    matched=[ACT_NUMBER.fullmatch(raw.removesuffix('.')) for raw in numbers]
+    if numbers and not any(match and match['passport']==first_number for match in matched):
         raise Stop('Word содержит другой номер паспорта: '+str(path))
     return True
 
