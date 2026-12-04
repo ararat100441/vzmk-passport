@@ -138,7 +138,11 @@ def checked_shipment(cfg,project,number,profile=None,registry=None,*,for_date=Fa
             raise Stop('УЗК: нет номера журнала для подтверждения происхождения контроля.')
         journal=safe(Path(cfg['registry']).parent/'.vzmk-operations'/operation/'journal.json')
         if not journal.is_file():raise Stop('УЗК: отсутствует журнал происхождения контроля '+operation+'.')
+        journal_sha=sha(journal)
         state=journal_read(journal)
+        if sha(journal)!=journal_sha:
+            raise Stop('УЗК: журнал исходного выпуска изменился при чтении.')
+        release_pins[str(journal)]=journal_sha
         if (state['phase'],state.get('target'),state.get('issue_sha256'))!=('COMPLETE',str(target),hashes['ISSUE.json']):
             raise Stop('УЗК: происхождение контроля не совпадает с завершённым журналом '+operation+'.')
     appendix_name=model.filename(number)+' - appendix.xlsx'
@@ -213,7 +217,65 @@ def historical_control(row):
     return auto,manual
 
 
-def control_plan(source,project,delta,facts,original_quantities,final_quantities,*,allow_manual=False):
+def retention_scope(facts,delta,original_quantities,final_quantities,*,project,number,training,
+                    issue_sha,journal_pins,vom_sha,source,source_sha,origins):
+    """Describe exactly the retained historical registry control the owner can attest."""
+    additions=shipment_quantities(delta)
+    marks=[]
+    for row in facts['marks']:
+        mark=row['mark']
+        auto,manual=historical_control(row)
+        before=original_quantities[mark]
+        kept=final_quantities.get(mark,0)-additions.get(mark,0)
+        if not 0<kept<before or not auto+manual or (auto==before and not manual):
+            continue
+        error=f'УЗК: марка {mark}, отгрузка {before} → {kept} шт.'
+        if not auto or manual or auto>kept or additions.get(mark) or not origins or not journal_pins:
+            raise Stop(error+' Сохранение ранее проверенных изделий не подтверждено исходным учётом.')
+        parts=[part for part in facts['uzk_design']
+               if part['mark']==mark and part.get('control_source','REGISTRY')=='REGISTRY']
+        segments=Counter()
+        geometry=[]
+        for part in parts:
+            length,thickness=part['length_mm'],part['thickness_mm']
+            count=part.get('control_quantity',part['quantity'])
+            segment=tuple(part['segments'])
+            try:
+                valid_dimensions=all(Decimal(d).is_finite() and Decimal(d)>0 for d in (length,thickness))
+            except (ValueError,TypeError,ArithmeticError):
+                valid_dimensions=False
+            if not valid_dimensions or not segment or type(count) is not int or count<1:
+                raise Stop(error+' Геометрия исходного УЗК не подтверждена.')
+            segments[segment]+=count
+            geometry.append({'segments':list(segment),'length_mm':length,'thickness_mm':thickness,
+                             'quantity':count})
+        if not segments or any(quantity!=auto for quantity in segments.values()):
+            raise Stop(error+' Геометрия не соответствует реестровому количеству УЗК.')
+        marks.append({'mark':mark,'before':before,'kept':kept,'registry_quantity':auto,'geometry':geometry})
+    if not marks:
+        return None
+    from .core import journal_read
+    source=safe(source)
+    for path,expected_sha in journal_pins.items():
+        journal=safe(path)
+        state=journal_read(journal)
+        ledgers=[safe(item['path']) for item in state.get('participants',()) if item['role']=='uzk']
+        if sha(journal)!=expected_sha or ledgers!=[source]:
+            raise Stop('УЗК: прежний контроль должен относиться к той же книге УЗК и завершённому журналу.')
+    return {'project':project,'number':number,'training':bool(training),'issue_sha':issue_sha,
+            'journal_pins':journal_pins,'vom_sha':vom_sha,'source':str(source),'source_sha':source_sha,
+            'origins':origins,'marks':marks}
+
+
+def require_retention(scope,confirmation):
+    if confirmation!=scope:
+        raise Stop('УЗК: владелец должен подтвердить сохранение проверенных изделий для текущей ВОМ. '
+                   'При изменении исходных данных подтвердите выбор заново.')
+    return {row['mark'] for row in scope['marks']} if scope else set()
+
+
+def control_plan(source,project,delta,facts,original_quantities,final_quantities,*,allow_manual=False,
+                 retain_registry=()):
     extra=planned_control(source,project,delta) if delta.rows else {}
     additions=shipment_quantities(delta)
     refunds={}
@@ -225,6 +287,8 @@ def control_plan(source,project,delta,facts,original_quantities,final_quantities
         before=original_quantities[mark]
         retained=final_quantities.get(mark,0)-additions.get(mark,0)
         if retained==before or not inspected:
+            refund=0
+        elif mark in retain_registry and 0<registry_count<=retained<before and not manual_count and not additions.get(mark):
             refund=0
         elif retained==0:
             refund=registry_count
@@ -241,7 +305,7 @@ def control_plan(source,project,delta,facts,original_quantities,final_quantities
         added=extra.get(mark,{}).get('uzk_quantity',0)
         # Only items outside the retained control and the new registry plan
         # are available for manual inspection, including retained VOM rows.
-        limit=final_quantities.get(mark,0)-historical-added if allow_manual else 0
+        limit=final_quantities.get(mark,0)-historical-added if allow_manual and mark not in retain_registry else 0
         replacement_min=additions.get(mark,0) if refund else 0
         if added+limit<replacement_min:
             raise Stop(f'УЗК: удаляемые и добавляемые строки марки {mark} меняют объём '

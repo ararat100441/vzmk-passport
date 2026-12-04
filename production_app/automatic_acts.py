@@ -186,10 +186,13 @@ def calculate_current_geometry(vom,registry,manual,geometry,**kwargs):
     return [part for mark in dict.fromkeys(str(r[0]).strip() for r in vom.rows) for part in ordered[mark]]
 
 
-def apply_length_multipliers(parts,rows):
+def apply_length_multipliers(parts,rows,*,preserve_marks=()):
     factors={row['mark']:length_multiplier(row) for row in rows}
     result=[]
     for part in parts:
+        if part['mark'] in preserve_marks:
+            result.append(part)
+            continue
         original=part.get('base_length_mm',part['length_mm'])
         factor=factors[part['mark']]
         raw=_decimal(original,'L марки '+part['mark'])

@@ -15,9 +15,24 @@ STATEMENT=('Подтверждаю, что текущий ВИК выполне�
            'Исторические заключения и графические подписи образца не являются новым контролем.')
 
 def statement_for(facts):
+    statement=STATEMENT
     if any(row.get('uzk_manual_quantity', 0) for row in facts.get('marks', ())):
-        return STATEMENT.replace('плановый УЗК', 'весь УЗК по комплекту, включая дополнительный ручной УЗК,')
-    return STATEMENT
+        statement=statement.replace('плановый УЗК', 'весь УЗК по комплекту, включая дополнительный ручной УЗК,')
+    if facts.get('retained_registry_uzk'):
+        statement+='\n'+retention_statement(facts['retained_registry_uzk'])
+    return statement
+
+
+def retention_statement(scope):
+    lines=[f"Подтверждаю, что в оставшейся отгрузке «{scope['project']}» №{scope['number']} "
+           "присутствуют все указанные ниже изделия с ранее выполненным реестровым УЗК. "
+           "Геометрия этого контроля сохраняется."]
+    for row in scope['marks']:
+        parts=', '.join(f"{'/'.join(part['segments'])} {part['length_mm']}×{part['thickness_mm']} мм"
+                        for part in row['geometry'])
+        lines.append(f"{row['mark']}: {row['before']} → {row['kept']} шт., "
+                     f"УЗК сохранён для {row['registry_quantity']} шт. ({parts}). Списание и возврат — 0.")
+    return '\n'.join(lines)
 
 def engineering_facts(saved,profile):
     from .automatic_acts import has_manual_geometry
