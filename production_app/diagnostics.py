@@ -884,10 +884,21 @@ def _domain_code(error):
     module = frame.f_globals.get("__name__", "")
     return _DOMAIN_FUNCTIONS.get(module, {}).get(frame.f_code.co_name) or _DOMAIN_MODULES.get(module)
 
+def _file_missing(error, raw):
+    if isinstance(error, FileNotFoundError):
+        return bool(error.filename)
+    if not raw.startswith('Не удалось прочитать файл:'):
+        return False
+    cause = getattr(error, '__cause__', None)
+    return isinstance(cause, FileNotFoundError) and bool(cause.filename)
+
+
 def _catalogue_family(raw, error, task):
     explicit = getattr(error, "diagnostic_code", None)
     if isinstance(explicit, str) and explicit in _BY_CODE:
         return _BY_CODE[explicit]
+    if _file_missing(error, raw):
+        return _BY_CODE['LOCAL_FILE']
     if isinstance(error, OSError):
         if getattr(error, "winerror", None) in (5, 32, 33):
             return _BY_CODE["FILE_LOCK"]
@@ -991,6 +1002,8 @@ def diagnose(error, *, task=None, context=None):
             cause = re.sub(rf"\b{internal}\b", label, cause)
     if code == "OFFICE":
         cause = "Office или проверка процесса не завершили действие. Точная причина определяется только по исходному коду и журналу."
+    if code == 'LOCAL_FILE' and _file_missing(error, raw):
+        cause = 'Система не нашла указанный файл.'
     if code == "FILE_LOCK":
         cause += " Процесс, удерживающий файл, по этому сообщению не установлен."
     if code == "INPUT_CHANGED":

@@ -164,3 +164,16 @@ def test_dynamic_guard_uses_the_known_quantity_check():
     assert result["code"] == "STOCK_SHORT"
     assert result["details"]["origin"].startswith("production_app.catalog_ledger:")
     assert result["raw"] == "Показатель из действующего листа: не заполнено подтверждённое целое количество."
+
+def test_missing_registry_wrapped_by_excel_is_not_reported_as_a_lock(tmp_path):
+    from passport_app.config import PassportError
+    from passport_app.excel import sha256
+    path = tmp_path / 'Реестр.xlsx'
+    with pytest.raises(PassportError) as failure:
+        sha256(path)
+    result = diagnose(failure.value, task='check')
+    assert result['code'] == 'LOCAL_FILE'
+    assert result['cause'] == 'Система не нашла указанный файл.'
+    assert result['details']['file'] == str(path)
+    assert all('закройте' not in step.casefold() for step in result['steps'])
+

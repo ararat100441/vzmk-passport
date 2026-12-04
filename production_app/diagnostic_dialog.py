@@ -16,7 +16,7 @@ DETAIL_NAMES = {
     'expected': 'Ожидалось', 'actual': 'Получено', 'phase': 'Фаза',
     'journal': 'Журнал операции', 'job': 'Журнал задачи',
     'office_supervisor': 'Журнал Office', 'version': 'Версия',
-    'code': 'Код', 'source': 'Источник', 'field': 'Поле',
+    'code': 'Код', 'source': 'Источник', 'field': 'Поле', 'origin': 'Место проверки',
     'winerror': 'Код Windows', 'hresult': 'Код HRESULT',
     'link_count': 'Число имён файла', 'width_expected': 'Ожидаемый последний столбец',
     'width_actual': 'Найденный последний столбец', 'clipboard_row': 'Строка буфера',
