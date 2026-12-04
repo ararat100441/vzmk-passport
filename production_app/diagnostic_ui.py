@@ -69,11 +69,11 @@ def propose(app, diagnosis, request, task):
             return 'A8', plan, None
         if key != 'FILE_LOCK':
             return None, None, None
-    if key in {'CATALOG_COLUMNS', 'CATALOG_STRUCTURE', 'CATALOG_HISTORY'} and project:
+    if key in {'CATALOG_COLUMNS_MISSING', 'CATALOG_STRUCTURE', 'CATALOG_HISTORY'} and project:
         path = details.get('catalog') or model.profile(cfg, project).get('catalog')
         if not path:
             return None, None, None
-        if key == 'CATALOG_COLUMNS':
+        if key == 'CATALOG_COLUMNS_MISSING':
             plan = diagnostic_history.preview(cfg, project, path)
             return 'history', plan, None
         return 'A6', diagnostic_actions.preview('A6', **base, path=path), None
@@ -194,7 +194,7 @@ def confirm(app, action, parent, *, project=None, success=None, before_apply=Non
         problem=diagnose(exc, task='repair-plan', context={'catalog':data.get('path')})
         app.error(problem, parent=parent, task='repair-plan',
                   context={'project':project, 'catalog':data.get('path')},
-                  allow_repair=problem['code']=='PENDING' or action=='A6' and problem['code']=='CATALOG_COLUMNS')
+                  allow_repair=problem['code']=='PENDING' or action=='A6' and problem['code']=='CATALOG_COLUMNS_MISSING')
         return
     if diagnostic_dialog.show_action(parent, plan):
         try:
@@ -229,7 +229,7 @@ def present(app, error, parent, *, task=None, context=None, request=None, allow_
         try:
             action, plan, chooser = propose(app, diagnosis, request, task)
         except Exception as exc:
-            if diagnosis['code'] in {'CATALOG_COLUMNS', 'PENDING', 'TRANSACTION', 'HARDLINK'}:
+            if diagnosis['code'] in {'CATALOG_COLUMNS_MISSING', 'PENDING', 'TRANSACTION', 'HARDLINK'}:
                 diagnosis['details']['Почему исправление недоступно'] = str(exc)
     diagnosis['state'] = accounting_state(diagnosis['code'], task, diagnosis['details'])
     options = []

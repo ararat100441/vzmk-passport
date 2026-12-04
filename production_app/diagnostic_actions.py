@@ -301,21 +301,13 @@ def _plain_catalog(path):
         metadata = catalog_ledger.metadata(book)
         if book.sheetnames != ['Марки и отгрузки', '_VZMK_SOURCE', '_VZMK_LEDGER']:
             raise Stop('Структура листов справочника требует отдельной проверки.')
-        old = metadata['history']
-        if main.max_column != 5 + len(old):
-            raise Stop('В справочнике есть неучтённые столбцы отгрузок.')
         marks = [str(main.cell(r, 1).value or '').strip() for r in range(2, main.max_row + 1)]
         if not all(marks) or len(set(marks)) != len(marks):
             raise Stop('Не подтверждён однозначный список марок справочника.')
-        for c, record in enumerate(old, 6):
-            heading = f'Паспорт {record["number"]} от {date.fromisoformat(record["date"]):%d.%m.%Y}'
-            if main.cell(1, c).value != heading or set(record['quantities']) - set(marks):
-                raise Stop('Заголовок или марки не совпадают с сохранённой историей.')
-            for r, mark in enumerate(marks, 2):
-                value = record['quantities'].get(mark, 0) if record['complete'] else None
-                raw = main.cell(r, c).value
-                if isinstance(raw, bool) or raw != value:
-                    raise Stop(f'Ячейка {main.cell(r, c).coordinate} не совпадает с подтверждённой историей.')
+        catalog_ledger.verify_history_columns(
+            main, metadata['history'], path=path, project=metadata['project'],
+            rows={mark: row for row, mark in enumerate(marks, 2)}, strict_values=True,
+        )
         return metadata
     finally:
         book.close()
@@ -341,6 +333,7 @@ def _catalog_plan(plan, cfg, data):
     target = _catalog_path(plan, cfg, data, create=create)
     if not create:
         _pin(plan, target)
+        metadata = _plain_catalog(target)
     history = _history(plan, cfg, require_complete=not create)
     plan['history'] = history
     plan['target'] = str(target)
@@ -349,7 +342,6 @@ def _catalog_plan(plan, cfg, data):
         plan['changes'].append('Создать справочник с пустыми проектными количествами и назначениями.')
         _history_changes(plan, history)
         return
-    metadata = _plain_catalog(target)
     if metadata is None:
         plan['changes'].append('Добавить лист «Марки и отгрузки»; сохранить исходные назначения на служебном листе. Проектное количество B будет пустым.')
         _history_changes(plan, history)
@@ -364,11 +356,13 @@ def _catalog_plan(plan, cfg, data):
         if not plan['changes']:
             raise Stop('Подтверждённая история уже записана в справочнике.')
     plan['legacy'] = metadata is None
-    plan['changes'].append('Пересчитать формулы E из существующих проектных количеств и показанной истории. Подтверждённые отгрузки и назначения сохраняются.')
-    # The existing engine also validates quantities and assignments while constructing
-    # the candidate. Use a private temporary file before showing consent.
+    # Build the private candidate before consent to show every exact E edit.
     with tempfile.TemporaryDirectory(prefix='vzmk-diagnostic-preview-') as temporary:
-        _build_catalog(target, Path(temporary) / 'candidate.xlsx', plan)
+        changes, _ = _build_catalog(target, Path(temporary) / 'candidate.xlsx', plan)
+    plan['balance_changes'] = changes
+    for edit in changes:
+        before = 'пусто' if edit['before'] is None else edit['before']
+        plan['changes'].append(f"Марка {edit['mark']}, {edit['cell']}: {before} → {edit['after']}. {edit['basis']}")
 
 
 def _pdf_plan(plan, cfg, data):
@@ -466,9 +460,71 @@ def preview(action, *, cfg, project='', settings=None, **data):
     return {**plan, 'seal': digest(plan)}
 
 
+def _balance_formula(row, count, *, blank_total=False):
+    expression = f'B{row}'
+    if count:
+        expression += f'-SUM(F{row}:{get_column_letter(5+count)}{row})'
+    return f'=IF(ISNUMBER(B{row}),{expression},"")' if blank_total else '='+expression
+
+
+def _catalog_balance_changes(source, old_rows, new_rows, old_history, history, sheet):
+    """Bind approved E edits to the validated workbook inputs and exact formula."""
+    edits = []
+    for row, values in enumerate(new_rows, 1):
+        if row == 1:
+            continue
+        mark, total = values[0].value, values[1].value
+        new_cell = values[4]
+        new = new_cell.value
+        old_cell = old_rows[row-1][4] if row <= len(old_rows) else None
+        old = old_cell.value if old_cell is not None else None
+        if total is not None and (values[1].data_type != 'n' or type(total) not in (int, float)):
+            raise Stop(f'Марка {mark}, B{row}: проектное количество должно быть числом Excel.',
+                       diagnostic_code='CATALOG_BALANCE_CONFLICT', file=str(source), sheet=sheet,
+                       cell=f'B{row}', mark=mark, actual=str(total), expected='Проектное количество числом')
+        known_total = None if total is None else catalog_ledger.quantity(
+            total, f'Марка {mark}: проектное количество B{row}', True)
+        expected = _balance_formula(row, len(history), blank_total=known_total is None)
+        address = f'E{row}'
+        if new_cell.data_type != 'f' or new != expected:
+            raise Stop(f'Кандидат содержит непредусмотренную формулу остатка {address}, марка {mark}.',
+                       diagnostic_code='CATALOG_BALANCE_CONFLICT', file=str(source), sheet=sheet,
+                       cell=address, mark=mark, expected=expected, actual=str(new))
+        incomplete = any(not entry['complete'] for entry in old_history)
+        if old_cell is not None:
+            # B may have been filled or cleared since the native formula was
+            # created. Verify the exact earlier expression and the Excel cell type.
+            allowed = {(None, 'n')} if incomplete else {
+                (_balance_formula(row, len(old_history), blank_total=True), 'f'),
+                (_balance_formula(row, len(old_history)), 'f'),
+                ('НЕИЗВЕСТНО: проверьте B', 's'),
+            }
+            if not isinstance(old, (str, type(None))) or (old, old_cell.data_type) not in allowed:
+                raise Stop(f'Марка {mark}, {address}: текущее значение или формула остатка '
+                           f'{getattr(old, "text", old)!r} не подтверждены штатным расчётом.',
+                           diagnostic_code='CATALOG_BALANCE_CONFLICT', file=str(source), sheet=sheet,
+                           cell=address, mark=mark, actual=str(getattr(old, 'text', old)),
+                           expected='Пустая ячейка при неполной истории или штатная формула по проверенной истории')
+        if old == new:
+            continue
+
+        counts = [(entry['number'], entry['date'], entry['quantities'].get(mark, 0)) for entry in history]
+        total_shipped = sum(count for _, _, count in counts)
+        listed = ', '.join(f'{number} от {day} — {count} шт.' for number, day, count in counts if count)
+        previous = 'До исправления неполная история; остаток не был подтверждён. ' if incomplete and row <= len(old_rows) else ''
+        basis = (f'{previous}B{row} — {"проектное количество не заполнено" if known_total is None else str(known_total)+" шт."}. '
+                 f'Подтверждённая история по Приложениям №1 — {total_shipped} шт.'
+                 + (f' ({listed})' if listed else '') + '. '
+                 + ('Остаток остаётся неизвестным.' if known_total is None
+                    else f'Остаток {known_total} − {total_shipped} = {known_total-total_shipped} шт.'))
+        edits.append({'mark': str(mark), 'cell': address, 'before': old, 'after': new, 'basis': basis})
+    return edits
+
+
 def _build_catalog(source, candidate, plan):
     builder = catalog_ledger.create_migrated if plan['legacy'] else catalog_ledger.refresh_history
     builder(source, candidate, plan['project'], plan['history'])
+    candidate_sha = sha(candidate)
     readback = _plain_catalog(candidate)
     if readback is None or readback['project'] != plan['project'] or readback['history'] != plan['history']:
         raise Stop('Не подтверждён состав истории в подготовленном справочнике.')
@@ -478,14 +534,25 @@ def _build_catalog(source, candidate, plan):
         original_sheet = source_book.worksheets[0] if plan['legacy'] else source_book['_VZMK_SOURCE']
         if list(original_sheet.values) != list(result_book['_VZMK_SOURCE'].values):
             raise Stop('Кандидат изменил данные исходного листа назначений.')
+        new_sheet = result_book.worksheets[0]
+        new_rows = list(new_sheet.iter_rows(max_col=5))
+        old_rows = []
+        old_history = []
         if not plan['legacy']:
-            old_rows = list(source_book.worksheets[0].iter_rows(max_col=4, values_only=True))
-            new_rows = list(result_book.worksheets[0].iter_rows(max_col=4, values_only=True))
-            if new_rows[:len(old_rows)] != old_rows:
+            old_rows = list(source_book.worksheets[0].iter_rows(max_col=5))
+            old_history = catalog_ledger.metadata(source_book)['history']
+            old_values = [tuple(cell.value for cell in row[:4]) for row in old_rows]
+            new_values = [tuple(cell.value for cell in row[:4]) for row in new_rows[:len(old_rows)]]
+            if new_values != old_values:
                 raise Stop('Кандидат изменил марки, количества или назначения.')
+        edits = _catalog_balance_changes(source, old_rows, new_rows, old_history,
+                                         plan['history'], new_sheet.title)
     finally:
         source_book.close()
         result_book.close()
+    if sha(candidate) != candidate_sha:
+        raise Stop('Кандидат справочника изменился во время проверки.')
+    return edits, candidate_sha
 
 
 def _write_backup(backup, before, expected):
@@ -498,10 +565,12 @@ def _write_backup(backup, before, expected):
         raise Stop('Резервная копия исправления не совпала: ' + str(backup))
 
 
-def _replace_verified(target, candidate, plan):
+def _replace_verified(target, candidate, plan, *, verified_candidate_sha=None):
     backup = safe(plan['backup'])
     prior = plan['pins'][str(target)]
     after = sha(candidate)
+    if verified_candidate_sha is not None and after != verified_candidate_sha:
+        raise Stop('Проверенный кандидат справочника изменился перед записью.')
     # Keep both the independent backup and the displaced file when Windows
     # reports an unknown replacement result. Never repeat a write on error.
     displaced = backup.with_name('до-замены-' + target.name)
@@ -619,12 +688,14 @@ def _apply(plan, target):
         if observed != plan['history']:
             raise Stop(_CHANGED)
         verify_pins({path: plan['pins'][path] for path in checked['pins'].keys()})
-        _build_catalog(target, candidate, plan)
+        balance_changes, verified_candidate_sha = _build_catalog(target, candidate, plan)
+        if balance_changes != plan['balance_changes']:
+            raise Stop(_CHANGED)
         if _catalog_path(plan, plan['cfg'], {'path': str(target)}, create=False) != target:
             raise Stop(_CHANGED)
         if settings_snapshot(plan['cfg']) != plan['routing']:
             raise Stop(_CHANGED)
-        backup = _replace_verified(target, candidate, plan)
+        backup = _replace_verified(target, candidate, plan, verified_candidate_sha=verified_candidate_sha)
         return {'message': 'Структура и история справочника проверены. Выполните новую проверку заявки.',
                 'path': str(target), 'backup': backup}
 

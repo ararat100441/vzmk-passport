@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from collections import Counter
 from uuid import uuid4
-import json, shutil, hashlib, os
+import json, shutil, hashlib, os, re
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -159,6 +159,91 @@ def update_balance(sheet,row,count,complete,*,strict=True):
     sheet.cell(row,5,'=B'+str(row)+('-SUM(F'+str(row)+':'+get_column_letter(5+count)+str(row)+')' if count else ''))
 
 
+def verify_history_columns(sheet, history, *, path, project=None, number=None,
+                           rows=None, strict_values=False):
+    """Describe visible history divergences without inferring a source for a column."""
+    last = sheet.max_column
+    expected_last = 5 + len(history)
+    max_row = sheet.max_row
+    issues = []
+
+    def report(kind, column, cell, description, *, expected=None, actual=None,
+               passport=None, day=None, mark=None):
+        issues.append({
+            'kind': kind, 'column': get_column_letter(column), 'cell': cell,
+            'description': description, 'expected': expected, 'actual': actual,
+            'history_number': passport, 'history_date': day, 'mark': mark,
+        })
+
+    for col, entry in enumerate(history, 6):
+        passport = entry['number']
+        day = date.fromisoformat(entry['date']).strftime('%d.%m.%Y')
+        heading = f'Паспорт {passport} от {day}'
+        cell = f'{get_column_letter(col)}1'
+        actual = sheet.cell(1, col).value if col <= last else None
+        missing = col > last or (actual is None and
+                                 all(sheet.cell(row, col).value is None for row in range(2, max_row+1)))
+        if missing:
+            report('MISSING', col, cell, f'{cell}: отсутствует столбец «{heading}».',
+                   expected=heading, passport=passport, day=day)
+            continue
+        if actual != heading:
+            report('CONFLICT', col, cell,
+                   f'{cell}: заголовок противоречит истории. Ожидается «{heading}», найдено {actual!r}.',
+                   expected=heading, actual=actual, passport=passport, day=day)
+        if rows is None:
+            continue
+        missing_marks = entry['quantities'].keys() - rows.keys()
+        if missing_marks:
+            report('CONFLICT', col, cell,
+                   f'{cell}: для «{heading}» отсутствуют строки марок {", ".join(sorted(missing_marks))}.',
+                   expected=heading, passport=passport, day=day)
+        for mark, row in rows.items():
+            value_cell = sheet.cell(row, col)
+            wanted = entry['quantities'].get(mark, 0) if entry['complete'] else None
+            actual_value = value_cell.value
+            if strict_values or wanted is None:
+                matches = not isinstance(actual_value, bool) and actual_value == wanted
+            else:
+                try:
+                    matches = quantity(actual_value, 'Количество истории', True) == wanted
+                except Stop:
+                    matches = False
+            if not matches:
+                coord = value_cell.coordinate
+                report('CONFLICT', col, coord,
+                       f'{coord} («{heading}», марка {mark}): Количество истории не совпало. '
+                       f'Ожидается {wanted!r}, найдено {actual_value!r}.',
+                       expected=wanted, actual=actual_value, passport=passport, day=day, mark=mark)
+                break
+
+    from .numbering import PASSPORT_PATTERN
+    for col in range(expected_last+1, last+1):
+        cell = f'{get_column_letter(col)}1'
+        heading = sheet.cell(1, col).value
+        match = re.fullmatch(rf'Паспорт ({PASSPORT_PATTERN}) от (\d{{2}}\.\d{{2}}\.\d{{4}})', heading or '') if isinstance(heading, str) else None
+        passport, day = match.groups() if match else (None, None)
+        if day:
+            try:
+                datetime.strptime(day, '%d.%m.%Y')
+            except ValueError:
+                day = None
+        shown = repr(heading) if heading is not None else 'заголовок отсутствует'
+        report('EXTRA', col, cell,
+               f'{cell}: лишний столбец ({shown}). Для него нет записи во внутренней истории.',
+               actual=heading, passport=passport, day=day)
+
+    if issues:
+        # A retained contradiction takes priority over a candidate suffix repair.
+        priority = {'CONFLICT': 0, 'EXTRA': 1, 'MISSING': 2}
+        first = min(issues, key=lambda issue: priority[issue['kind']])
+        details = {key: value for key, value in first.items() if key not in {'kind', 'description'}}
+        raise Stop('\n'.join(issue['description'] for issue in issues),
+                   diagnostic_code='CATALOG_COLUMNS_'+first['kind'],
+                   project=project, number=number, file=str(path), catalog=str(path),
+                   sheet=sheet.title, **details)
+
+
 def validate_stock(path,project,number,quantities,registered=None,*,original_quantities=None,
                    final_quantities=None,verified_appendix=None):
     source=Path(path);before=sha(source)
@@ -177,8 +262,6 @@ def validate_stock(path,project,number,quantities,registered=None,*,original_qua
             if actual!=expected:raise Stop('История справочника не соответствует номерам и датам реестра. Обновите подтверждённую историю.')
         from .history_binding import reconcile_history
         reconcile_history(data,registered,verified_appendix=verified_appendix)
-        incomplete=[h['number'] for h in data['history'] if not h['complete']]
-        if incomplete:raise Stop('Остаток не подтверждён: отсутствует история паспортов '+', '.join(incomplete))
         rows={}
         for no in range(2,s.max_row+1):
             raw=s.cell(no,1).value
@@ -186,28 +269,14 @@ def validate_stock(path,project,number,quantities,registered=None,*,original_qua
             mark=str(raw).strip()
             if mark in rows:raise Stop('Дублирующаяся марка в справочнике '+mark)
             rows[mark]=no
-        expected_column=5+len(data['history'])
-        if s.max_column!=expected_column:
-            raise Stop('В справочнике есть неучтённые столбцы отгрузок.',
-                       diagnostic_code='CATALOG_COLUMNS', project=project, number=number,
-                       catalog=str(source), file=str(source), sheet=s.title,
-                       expected='A:'+get_column_letter(expected_column),
-                       actual='A:'+get_column_letter(s.max_column),
-                       column=get_column_letter(min(expected_column,s.max_column)+1))
-        for col,h in enumerate(data['history'],6):
-            missing_marks = [mark for mark in h['quantities'].keys() - rows.keys()
-                             if quantity(h['quantities'][mark], 'История ' + mark, True)]
-            if missing_marks:
-                raise Stop('В справочнике отсутствуют строки подтверждённой отгрузки '
-                           + h['number'] + ': ' + ', '.join(sorted(missing_marks)))
-            if s.cell(1,col).value!='Паспорт '+h['number']+' от '+date.fromisoformat(h['date']).strftime('%d.%m.%Y'):raise Stop('Изменён заголовок истории '+h['number'])
+        verify_history_columns(s,data['history'],path=source,project=project,number=number,rows=rows)
+        incomplete=[h['number'] for h in data['history'] if not h['complete']]
+        if incomplete:raise Stop('Остаток не подтверждён: отсутствует история паспортов '+', '.join(incomplete))
         available={};warnings=[]
         for mark,no in rows.items():
             shipped=0
             for col,h in enumerate(data['history'],6):
-                value=quantity(s.cell(no,col).value,'История '+mark,True)
-                if value!=h['quantities'].get(mark,0):raise Stop('Количество истории '+h['number']+' / '+mark+' не совпало с подтверждённым приложением.')
-                shipped+=value
+                shipped+=quantity(s.cell(no,col).value,'История '+mark,True)
             # B is the current editable project quantity. _VZMK_SOURCE is
             # retained only for technical assignments, never a frozen total.
             raw=s.cell(no,2).value
@@ -255,7 +324,7 @@ def shipment_candidate(source,target,project,number,day,quantities,registered=No
                  'quantities':quantities,'origin':'CONFIRMED_CURRENT_ISSUE'}
         if original_quantities is None:
             col=6+len(data['history'])
-            if s.max_column>=col:raise Stop('В справочнике есть неучтённые столбцы отгрузок.')
+            verify_history_columns(s,data['history'],path=source,project=project,number=number)
             s.cell(1,col,'Паспорт '+number+' от '+date.fromisoformat(day).strftime('%d.%m.%Y'))
             data['history'].append(updated)
         else:
@@ -288,7 +357,7 @@ def refresh_history(source,target,project,history):
     try:
         data=metadata(b);sheet=b.worksheets[0]
         if data['project']!=project:raise Stop('История другого объекта.')
-        if sheet.max_column!=5+len(data['history']):raise Stop('Есть неучтённые столбцы истории.')
+        verify_history_columns(sheet,data['history'],path=source,project=project)
         old={h['number']:h for h in data['history']}
         if not set(old).issubset({h['number'] for h in history}):raise Stop('Зарегистрированный паспорт исчез из реестра.')
         for h in history:

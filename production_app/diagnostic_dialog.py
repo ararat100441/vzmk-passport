@@ -10,6 +10,7 @@ from .storage import Stop, safe
 
 DETAIL_NAMES = {
     'project': 'Объект', 'number': 'Паспорт', 'task': 'Этап',
+    'history_number': 'Паспорт в истории', 'history_date': 'Дата паспорта в истории',
     'file': 'Файл', 'path': 'Путь', 'folder': 'Папка', 'registry': 'Реестр',
     'catalog': 'Справочник', 'uzk': 'Общий УЗК', 'sheet': 'Лист',
     'cell': 'Ячейка', 'row': 'Строка', 'column': 'Столбец', 'mark': 'Марка',
