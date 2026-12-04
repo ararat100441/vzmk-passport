@@ -122,16 +122,48 @@ def test_history_heading_anomalies_are_distinct(three_history_columns, headings,
     assert 'Количество истории не совпало' not in result['cause']
 
 
+@pytest.mark.parametrize('heading', [None, 'Случайная запись'])
+def test_unidentified_column_is_extra_when_all_confirmed_passports_exist(three_history_columns, heading):
+    target = three_history_columns
+    def add_column(book):
+        book.active['I1'], book.active['I2'] = heading, 5
+    edit(target, add_column)
+    result = _ledger_check(target)
+    assert result['code'] == 'CATALOG_COLUMNS_EXTRA'
+    assert result['details']['cell'] == 'I1'
+    assert result['details']['repairable_suffix'] is False
+    assert (heading or 'заголовок пуст') in result['cause']
+
+
+def test_sparse_book_does_not_materialize_empty_history_cells(three_history_columns):
+    target = three_history_columns
+    book = load_workbook(target)
+    try:
+        sheet = book.active
+        sheet['KN1'], sheet['A300'] = 'Примечание', 'Другая марка'
+        before = len(sheet._cells)
+        history = catalog_ledger.metadata(book)['history']
+        result = _result(lambda: catalog_ledger.verify_history_columns(sheet, history, path=target))
+        assert result['code'] == 'CATALOG_COLUMNS_EXTRA'
+        assert result['details']['cell'] == 'KN1'
+        assert len(sheet._cells) == before
+    finally:
+        book.close()
+
+
 def test_middle_gap_does_not_offer_suffix_repair(three_history_columns, monkeypatch):
     from types import SimpleNamespace
     from production_app import diagnostic_ui
+    from production_app.diagnostic_dialog import format_diagnosis
 
     target = three_history_columns
     edit(target, lambda book: book.active.delete_cols(7))
     proposal_calls = []
     monkeypatch.setattr(diagnostic_history, 'preview', lambda *args: proposal_calls.append(args))
     app = SimpleNamespace(cfg={}, settings_path=lambda: target.parent/'settings.json')
-    assert diagnostic_ui.propose(app, _ledger_check(target), {}, 'check') == (None, None, None)
+    result = _ledger_check(target)
+    assert 'repairable_suffix' not in format_diagnosis(result)
+    assert diagnostic_ui.propose(app, result, {}, 'check') == (None, None, None)
     assert not proposal_calls
 
 

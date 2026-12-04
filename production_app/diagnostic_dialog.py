@@ -28,7 +28,8 @@ def format_diagnosis(diagnosis):
     details = diagnosis.get('details') or {}
     lines = [diagnosis['title'], '', 'Причина', diagnosis['cause']]
     location = [f'{DETAIL_NAMES.get(key, key)} — {value}'
-                for key, value in details.items() if value is not None and value != '']
+                for key, value in details.items()
+                if key != 'repairable_suffix' and value is not None and value != '']
     if location:
         lines.extend(['', 'Где произошла ошибка', *location])
     if diagnosis.get('steps'):

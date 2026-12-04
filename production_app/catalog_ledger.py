@@ -166,7 +166,6 @@ def verify_history_columns(sheet, history, *, path, project=None, number=None,
 
     last = sheet.max_column
     expected_last = 5 + len(history)
-    max_row = sheet.max_row
     issues = []
     expected = {
         (entry['number'], date.fromisoformat(entry['date']).strftime('%d.%m.%Y')): (col, entry)
@@ -188,14 +187,28 @@ def verify_history_columns(sheet, history, *, path, project=None, number=None,
         return f'Паспорт {passport} от {day}'
 
     pattern = re.compile(rf'Паспорт ({PASSPORT_PATTERN}) от (\d{{2}}\.\d{{2}}\.\d{{4}})')
+    # Worksheet.cell and rectangular iteration allocate cells in gaps.
+    # Only stored cells can make a column with no header contain a shipment.
+    columns = {col for col in expected_by_column if col <= last}
+    populated = set()
+    headings = {}
+    for cell in sheet._cells.values():
+        if cell.column < 6:
+            continue
+        columns.add(cell.column)
+        if cell.value is not None:
+            populated.add(cell.column)
+            if cell.row == 1:
+                headings[cell.column] = cell.value
+
     seen = {}
     matched = {}
     blank = []
     unknown = []
-    for col in range(6, last + 1):
+    for col in sorted(columns):
         cell = f'{get_column_letter(col)}1'
-        actual = sheet.cell(1, col).value
-        if actual is None and all(sheet.cell(row, col).value is None for row in range(2, max_row + 1)):
+        actual = headings.get(col)
+        if col not in populated:
             blank.append(col)
             continue
         match = pattern.fullmatch(actual) if isinstance(actual, str) else None
@@ -233,12 +246,17 @@ def verify_history_columns(sheet, history, *, path, project=None, number=None,
     missing = expected.keys() - matched.keys()
     for col in unknown:
         cell = f'{get_column_letter(col)}1'
-        actual = sheet.cell(1, col).value
+        actual = headings.get(col)
+        shown = 'заголовок пуст, но в столбце есть данные' if actual is None else f'найдено {actual!r}'
+        if not missing:
+            report('EXTRA', col, cell,
+                   f'{cell}: лишний столбец ({shown}). Все подтверждённые заголовки есть в других ячейках.',
+                   actual=actual)
+            continue
         key = expected_by_column.get(col)
         expected_heading = heading_for(key) if key in missing else None
         context = f' По порядку здесь ожидался «{expected_heading}».' if expected_heading else ''
         passport, day = key if expected_heading else (None, None)
-        shown = 'заголовок пуст, но в столбце есть данные' if actual is None else f'найдено {actual!r}'
         report('CONFLICT', col, cell,
                f'{cell}: заголовок противоречит истории: {shown}. '
                f'Номер и дата этого столбца не подтверждены.{context}',
@@ -255,7 +273,7 @@ def verify_history_columns(sheet, history, *, path, project=None, number=None,
         col, _entry = expected[key]
         cell = f'{get_column_letter(col)}1'
         heading = heading_for(key)
-        actual = sheet.cell(1, col).value if col <= last else None
+        actual = headings.get(col)
         context = f' Сейчас в {cell} указан заголовок «{actual}».' if actual is not None else ''
         report('MISSING', col, cell,
                f'{cell} (ожидаемая позиция): отсутствует столбец «{heading}».{context}',
