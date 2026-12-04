@@ -19,7 +19,7 @@ def _result(callback):
 
 
 def _ledger_check(target):
-    return _result(lambda: catalog_ledger.validate_stock(target, PROJECT, '3/2026', {'M': 1}))
+    return _result(lambda: catalog_ledger.validate_stock(target, PROJECT, '4/2026', {'M': 1}))
 
 
 def test_missing_history_has_same_coordinates_in_check_and_a6(workspace):
@@ -59,6 +59,80 @@ def test_conflicting_retained_column_takes_priority_over_missing_suffix(workspac
     assert result['details']['history_number'] == '1/2026'
     assert result['details']['history_date'] == '03.12.2026'
     assert 'G1' in result['cause']
+
+
+@pytest.fixture
+def three_history_columns(tmp_path):
+    source = tmp_path/'legacy.xlsx'
+    target = tmp_path/'catalog.xlsx'
+    book = Workbook()
+    book.active.append(('Марка', 'Профиль', '№ АКЗ'))
+    book.active.append(('M', 'Балка', 1))
+    book.save(source)
+    book.close()
+    history = [
+        {'number': f'{number}/2026', 'date': f'2026-12-0{number}', 'complete': True,
+         'quantities': {'M': number}}
+        for number in range(1, 4)
+    ]
+    catalog_ledger.create_migrated(source, target, PROJECT, history)
+    edit(target, lambda book: setattr(book.active['B2'], 'value', 10))
+    return target
+
+
+@pytest.mark.parametrize('column', [6, 7, 8])
+def test_missing_column_is_identified_by_passport_not_position(three_history_columns, column):
+    target = three_history_columns
+    edit(target, lambda book: book.active.delete_cols(column))
+    result = _ledger_check(target)
+    index = column - 5
+    assert result['code'] == 'CATALOG_COLUMNS_MISSING'
+    assert result['details']['history_number'] == f'{index}/2026'
+    assert result['details']['history_date'] == f'0{index}.12.2026'
+    assert result['details']['cell'] == f'{chr(64 + column)}1'
+    assert result['details']['repairable_suffix'] is (column == 8)
+    assert result['cause'].count('отсутствует столбец') == 1
+    assert 'Количество истории не совпало' not in result['cause']
+
+
+@pytest.mark.parametrize(('headings', 'values', 'code', 'cell', 'passport', 'phrases'), [
+    (('9/2026 от 04.12.2026', '2/2026 от 02.12.2026', '3/2026 от 03.12.2026'),
+     (9, 2, 3), 'EXTRA', 'F1', '9/2026', ('лишний столбец', '1/2026 от 01.12.2026')),
+    (('1/2026 от 01.12.2026', '2/2026 от 04.12.2026', '3/2026 от 03.12.2026'),
+     (1, 2, 3), 'CONFLICT', 'G1', '2/2026', ('02.12.2026', '04.12.2026')),
+    (('1/2026 от 01.12.2026', '1/2026 от 01.12.2026', '3/2026 от 03.12.2026'),
+     (1, 1, 3), 'DUPLICATE', 'G1', '1/2026', ('F1', 'G1', '02.12.2026')),
+    (('2/2026 от 02.12.2026', '1/2026 от 01.12.2026', '3/2026 от 03.12.2026'),
+     (2, 1, 3), 'ORDER', 'F1', '2/2026', ('F1', 'G1', '01.12.2026', '02.12.2026')),
+])
+def test_history_heading_anomalies_are_distinct(three_history_columns, headings, values,
+                                                code, cell, passport, phrases):
+    target = three_history_columns
+    def edit_columns(book):
+        for col, (heading, value) in enumerate(zip(headings, values, strict=True), 6):
+            book.active.cell(1, col, 'Паспорт ' + heading)
+            book.active.cell(2, col, value)
+    edit(target, edit_columns)
+    result = _ledger_check(target)
+    assert result['code'] == 'CATALOG_COLUMNS_' + code
+    assert result['details']['cell'] == cell
+    assert result['details']['history_number'] == passport
+    assert result['details']['repairable_suffix'] is False
+    assert all(phrase in result['cause'] for phrase in phrases)
+    assert 'Количество истории не совпало' not in result['cause']
+
+
+def test_middle_gap_does_not_offer_suffix_repair(three_history_columns, monkeypatch):
+    from types import SimpleNamespace
+    from production_app import diagnostic_ui
+
+    target = three_history_columns
+    edit(target, lambda book: book.active.delete_cols(7))
+    proposal_calls = []
+    monkeypatch.setattr(diagnostic_history, 'preview', lambda *args: proposal_calls.append(args))
+    app = SimpleNamespace(cfg={}, settings_path=lambda: target.parent/'settings.json')
+    assert diagnostic_ui.propose(app, _ledger_check(target), {}, 'check') == (None, None, None)
+    assert not proposal_calls
 
 
 def _prepare_a6(data, monkeypatch, *, current_e='=B2-SUM(F2:F2)', current_b=10,

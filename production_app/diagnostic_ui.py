@@ -74,6 +74,8 @@ def propose(app, diagnosis, request, task):
         if not path:
             return None, None, None
         if key == 'CATALOG_COLUMNS_MISSING':
+            if details.get('repairable_suffix') is not True:
+                return None, None, None
             plan = diagnostic_history.preview(cfg, project, path)
             return 'history', plan, None
         return 'A6', diagnostic_actions.preview('A6', **base, path=path), None

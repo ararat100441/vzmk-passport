@@ -162,42 +162,132 @@ def update_balance(sheet,row,count,complete,*,strict=True):
 def verify_history_columns(sheet, history, *, path, project=None, number=None,
                            rows=None, strict_values=False):
     """Describe visible history divergences without inferring a source for a column."""
+    from .numbering import PASSPORT_PATTERN
+
     last = sheet.max_column
     expected_last = 5 + len(history)
     max_row = sheet.max_row
     issues = []
+    expected = {
+        (entry['number'], date.fromisoformat(entry['date']).strftime('%d.%m.%Y')): (col, entry)
+        for col, entry in enumerate(history, 6)
+    }
+    expected_by_number = {passport: day for passport, day in expected}
+    expected_by_column = {col: key for key, (col, _entry) in expected.items()}
 
-    def report(kind, column, cell, description, *, expected=None, actual=None,
+    def report(kind, column, cell, description, *, expected_value=None, actual=None,
                passport=None, day=None, mark=None):
         issues.append({
             'kind': kind, 'column': get_column_letter(column), 'cell': cell,
-            'description': description, 'expected': expected, 'actual': actual,
+            'description': description, 'expected': expected_value, 'actual': actual,
             'history_number': passport, 'history_date': day, 'mark': mark,
         })
 
-    for col, entry in enumerate(history, 6):
-        passport = entry['number']
-        day = date.fromisoformat(entry['date']).strftime('%d.%m.%Y')
-        heading = f'Паспорт {passport} от {day}'
+    def heading_for(key):
+        passport, day = key
+        return f'Паспорт {passport} от {day}'
+
+    pattern = re.compile(rf'Паспорт ({PASSPORT_PATTERN}) от (\d{{2}}\.\d{{2}}\.\d{{4}})')
+    seen = {}
+    matched = {}
+    blank = []
+    unknown = []
+    for col in range(6, last + 1):
         cell = f'{get_column_letter(col)}1'
-        actual = sheet.cell(1, col).value if col <= last else None
-        missing = col > last or (actual is None and
-                                 all(sheet.cell(row, col).value is None for row in range(2, max_row+1)))
-        if missing:
-            report('MISSING', col, cell, f'{cell}: отсутствует столбец «{heading}».',
-                   expected=heading, passport=passport, day=day)
+        actual = sheet.cell(1, col).value
+        if actual is None and all(sheet.cell(row, col).value is None for row in range(2, max_row + 1)):
+            blank.append(col)
             continue
-        if actual != heading:
+        match = pattern.fullmatch(actual) if isinstance(actual, str) else None
+        if match is None:
+            unknown.append(col)
+            continue
+        key = passport, day = match.groups()
+        confirmed_day = expected_by_number.get(passport)
+        if not confirmed_day:
+            try:
+                datetime.strptime(day, '%d.%m.%Y')
+            except ValueError:
+                unknown.append(col)
+                continue
+        if key in seen:
+            first_cell = f'{get_column_letter(seen[key])}1'
+            report('DUPLICATE', col, cell,
+                   f'{cell}: дублируется заголовок «{actual}», уже указанный в {first_cell}.',
+                   actual=actual, passport=passport, day=day)
+        else:
+            seen[key] = col
+        if key in expected:
+            matched.setdefault(key, col)
+            continue
+        if confirmed_day:
+            heading = heading_for((passport, confirmed_day))
             report('CONFLICT', col, cell,
-                   f'{cell}: заголовок противоречит истории. Ожидается «{heading}», найдено {actual!r}.',
-                   expected=heading, actual=actual, passport=passport, day=day)
-        if rows is None:
+                   f'{cell}: заголовок противоречит истории. Ожидается «{heading}», найдено «{actual}».',
+                   expected_value=heading, actual=actual, passport=passport, day=confirmed_day)
+        else:
+            report('EXTRA', col, cell,
+                   f'{cell}: лишний столбец «{actual}». Для него нет записи во внутренней истории.',
+                   actual=actual, passport=passport, day=day)
+
+    missing = expected.keys() - matched.keys()
+    for col in unknown:
+        cell = f'{get_column_letter(col)}1'
+        actual = sheet.cell(1, col).value
+        key = expected_by_column.get(col)
+        expected_heading = heading_for(key) if key in missing else None
+        context = f' По порядку здесь ожидался «{expected_heading}».' if expected_heading else ''
+        passport, day = key if expected_heading else (None, None)
+        shown = 'заголовок пуст, но в столбце есть данные' if actual is None else f'найдено {actual!r}'
+        report('CONFLICT', col, cell,
+               f'{cell}: заголовок противоречит истории: {shown}. '
+               f'Номер и дата этого столбца не подтверждены.{context}',
+               expected_value=expected_heading, actual=actual, passport=passport, day=day)
+    for col in blank:
+        if expected_by_column.get(col) not in missing:
+            cell = f'{get_column_letter(col)}1'
+            report('EXTRA', col, cell,
+                   f'{cell}: лишний пустой столбец. Для него нет записи во внутренней истории.')
+    for key in expected:
+        if key not in missing:
             continue
+        passport, day = key
+        col, _entry = expected[key]
+        cell = f'{get_column_letter(col)}1'
+        heading = heading_for(key)
+        actual = sheet.cell(1, col).value if col <= last else None
+        context = f' Сейчас в {cell} указан заголовок «{actual}».' if actual is not None else ''
+        report('MISSING', col, cell,
+               f'{cell} (ожидаемая позиция): отсутствует столбец «{heading}».{context}',
+               expected_value=heading, actual=actual, passport=passport, day=day)
+
+    confirmed_order = [key for key in expected if key in matched]
+    for key, wanted in zip(matched, confirmed_order, strict=True):
+        if key == wanted:
+            continue
+        col = matched[key]
+        cell = f'{get_column_letter(col)}1'
+        actual = heading_for(key)
+        heading = heading_for(wanted)
+        other = f'{get_column_letter(matched[wanted])}1'
+        report('ORDER', col, cell,
+               f'{cell}: изменён порядок столбцов. «{heading}» найден в {other}, '
+               f'но должен предшествовать «{actual}».',
+               expected_value=heading, actual=actual, passport=key[0], day=key[1])
+        break
+
+    for key, col in matched.items():
+        if rows is None:
+            break
+        passport, day = key
+        heading = heading_for(key)
+        cell = f'{get_column_letter(col)}1'
+        _position, entry = expected[key]
         missing_marks = entry['quantities'].keys() - rows.keys()
         if missing_marks:
             report('CONFLICT', col, cell,
                    f'{cell}: для «{heading}» отсутствуют строки марок {", ".join(sorted(missing_marks))}.',
-                   expected=heading, passport=passport, day=day)
+                   expected_value=heading, passport=passport, day=day)
         for mark, row in rows.items():
             value_cell = sheet.cell(row, col)
             wanted = entry['quantities'].get(mark, 0) if entry['complete'] else None
@@ -214,34 +304,21 @@ def verify_history_columns(sheet, history, *, path, project=None, number=None,
                 report('CONFLICT', col, coord,
                        f'{coord} («{heading}», марка {mark}): Количество истории не совпало. '
                        f'Ожидается {wanted!r}, найдено {actual_value!r}.',
-                       expected=wanted, actual=actual_value, passport=passport, day=day, mark=mark)
+                       expected_value=wanted, actual=actual_value, passport=passport, day=day, mark=mark)
                 break
 
-    from .numbering import PASSPORT_PATTERN
-    for col in range(expected_last+1, last+1):
-        cell = f'{get_column_letter(col)}1'
-        heading = sheet.cell(1, col).value
-        match = re.fullmatch(rf'Паспорт ({PASSPORT_PATTERN}) от (\d{{2}}\.\d{{2}}\.\d{{4}})', heading or '') if isinstance(heading, str) else None
-        passport, day = match.groups() if match else (None, None)
-        if day:
-            try:
-                datetime.strptime(day, '%d.%m.%Y')
-            except ValueError:
-                day = None
-        shown = repr(heading) if heading is not None else 'заголовок отсутствует'
-        report('EXTRA', col, cell,
-               f'{cell}: лишний столбец ({shown}). Для него нет записи во внутренней истории.',
-               actual=heading, passport=passport, day=day)
-
     if issues:
-        # A retained contradiction takes priority over a candidate suffix repair.
-        priority = {'CONFLICT': 0, 'EXTRA': 1, 'MISSING': 2}
+        priority = {'DUPLICATE': 0, 'CONFLICT': 1, 'EXTRA': 2, 'ORDER': 3, 'MISSING': 4}
         first = min(issues, key=lambda issue: priority[issue['kind']])
+        repairable_suffix = (last < expected_last and len(missing) == expected_last - last
+                             and all(issue['kind'] == 'MISSING' for issue in issues)
+                             and all(expected[key][0] == col for key, col in matched.items()))
         details = {key: value for key, value in first.items() if key not in {'kind', 'description'}}
-        raise Stop('\n'.join(issue['description'] for issue in issues),
+        ordered_issues = sorted(issues, key=lambda issue: priority[issue['kind']])
+        raise Stop('\n'.join(issue['description'] for issue in ordered_issues),
                    diagnostic_code='CATALOG_COLUMNS_'+first['kind'],
                    project=project, number=number, file=str(path), catalog=str(path),
-                   sheet=sheet.title, **details)
+                   sheet=sheet.title, repairable_suffix=repairable_suffix, **details)
 
 
 def validate_stock(path,project,number,quantities,registered=None,*,original_quantities=None,
