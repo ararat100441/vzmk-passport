@@ -131,7 +131,9 @@ def pending(registry):
         raise Stop('\n'.join(damaged))
     return [path for path,_ in waiting]
 
-def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
+def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retention_confirmation=None):
+    if retention_confirmation is not None and (new or not amend or not cfg.get('use_shared_uzk')):
+        raise Stop('Подтверждение сохранения УЗК доступно только при корректировке выпущенного паспорта.')
     registry,documents,output=model.validate_paths(cfg);training_guard(cfg)
     from .project_visibility import ensure_open
     ensure_open(cfg,project)
@@ -159,10 +161,14 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
     v=model.visible_vom(safe(vom))
     if v.area is None:raise Stop('Для Приложения №1 и приложений АКЗ заполните площадь текущей ВОМ. Неизвестная площадь не равна нулю.')
     previous=None
+    retain_registry=set()
+    retention=None
+    facts.pop('retained_registry_uzk',None)
     if amend:
-        from .amendment import original_shipment,added_rows
+        from .amendment import checked_shipment,added_rows
         from .catalog_ledger import shipment_quantities
-        old_target,old_hashes,old_vom,old_facts,old_quantities=original_shipment(cfg,project,number,profile,r)
+        old_target,old_hashes,old_vom,old_facts,old_quantities,_,journal_pins=checked_shipment(
+            cfg,project,number,profile,r)
         delta=added_rows(old_vom,v,amendment_rows)
         final_quantities=shipment_quantities(v)
         previous={'documents':old_hashes,'quantities':old_quantities}
@@ -174,9 +180,17 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
         shared_uzk=find_shared_uzk(cfg)
         shared_uzk_sha=sha(shared_uzk)
         if amend:
-            from .amendment import control_plan,refund_sources
+            from .amendment import control_plan,refund_sources,retention_scope,require_retention
+            retention=retention_scope(
+                old_facts,delta,old_quantities,final_quantities,project=project,number=number,
+                training=cfg.get('training'),issue_sha=old_hashes['ISSUE.json'],journal_pins=journal_pins,
+                vom_sha=v.digest,source=shared_uzk,source_sha=shared_uzk_sha,origins=amendment_rows)
+            retain_registry=require_retention(retention,retention_confirmation)
+            if retention:
+                facts.update(retained_registry_uzk=retention,owner_confirmation_required=True)
             expected,new_controls,refunds=control_plan(
-                shared_uzk,project,delta,old_facts,old_quantities,final_quantities,allow_manual=True)
+                shared_uzk,project,delta,old_facts,old_quantities,final_quantities,allow_manual=True,
+                retain_registry=retain_registry)
             refund_rows,refund_pins=refund_sources(
                 registry,old_target,shared_uzk,project,old_hashes['ISSUE.json'],refunds)
         else:
@@ -211,6 +225,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
                     fields+=('standard','uzk_length_mm','uzk_thickness_mm')
                 for field in fields:row[field]=old.get(field,'')
                 row.setdefault('uzk_length_multiplier',old.get('uzk_length_multiplier',1))
+                if row['mark'] in retain_registry and length_multiplier(row)!=length_multiplier(old):
+                    raise Stop('УЗК: множитель длины ранее проверенных изделий должен сохраниться: '+row['mark'])
         current_rows=[{**row,'uzk_quantity':current_design_quantity(row,expected[row['mark']])}
                       for row in facts['marks']]
         # New manual control may cover retained VOM rows. The pinned plan
@@ -243,7 +259,7 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
         if shared_uzk is not None:
             totals={row['mark']:row for row in facts['marks']}
             computed=[{**row,'quantity':int(totals[row['mark']]['uzk_quantity'])} for row in computed]
-        computed=apply_length_multipliers(computed,facts['marks'])
+        computed=apply_length_multipliers(computed,facts['marks'],preserve_marks=retain_registry)
         if wants_design or manual or shared_uzk is not None:facts={**facts,'uzk_design':computed}
     if amend and not uzk_required:facts={**facts,'uzk_design':[]}
     accounting=None
@@ -266,6 +282,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
     if amend:
         inputs.extend(old_target/name for name in old_hashes)
         inputs.extend(refund_pins)
+        if retention:
+            inputs.extend(journal_pins)
     inputs=list(dict.fromkeys(safe(p) for p in inputs))
     for path in inputs:
         with locked_file(path):pass
@@ -315,6 +333,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
         raise Stop('Исходный комплект изменился во время проверки.')
     if amend and any(hashes.get(p)!=h for p,h in refund_pins.items()):
         raise Stop('История списания УЗК изменилась во время проверки.')
+    if retention and any(hashes.get(p)!=h for p,h in journal_pins.items()):
+        raise Stop('Журнал исходного УЗК изменился во время проверки.')
     if accounting:
         for path,expected in accounting.get('history_fingerprints',{}).items():
             if hashes.get(path)!=expected:raise Stop('Историческое приложение изменилось после проверки: '+path)

@@ -321,7 +321,7 @@ class App:
             b.configure(state='normal' if not self.active else 'disabled',text='Сформировать пакет')
 
     def inputs_changed(self):
-        self.add_marks_passport=None;self.amendment_rows=None
+        self.add_marks_passport=None;self.amendment_rows=None;self.retention_confirmation=None
         self.facts={};self.invalidate()
 
     def project_facts(self,vom):
@@ -341,17 +341,33 @@ class App:
     def adding_marks(self):
         return getattr(self,'add_marks_passport',None)==(self.project.get(),self.number.get()) and not self.new.get()
 
-    def control_for_shipment(self,source,vom):
+    def control_for_shipment(self,source,vom,*,ask_retention=False):
         from .shared_uzk import planned_control
+        project,number=self.project.get(),self.number.get()
         if not self.adding_marks():
-            return planned_control(source,self.project.get(),vom)
-        from .amendment import original_shipment,added_rows,control_plan
+            return planned_control(source,project,vom)
+        from .amendment import checked_shipment,added_rows,control_plan,retention_scope,require_retention
         from .catalog_ledger import shipment_quantities
-        _,_,previous,facts,counts=original_shipment(self.cfg,self.project.get(),self.number.get())
-        return control_plan(source,self.project.get(),added_rows(previous,vom,getattr(self,'amendment_rows',None)),facts,counts,
-                            shipment_quantities(vom),allow_manual=True)[0]
+        from .owner_control import retention_statement
+        _,hashes,previous,facts,counts,_,journal_pins=checked_shipment(self.cfg,project,number)
+        origins=getattr(self,'amendment_rows',None)
+        delta=added_rows(previous,vom,origins)
+        final=shipment_quantities(vom)
+        scope=retention_scope(
+            facts,delta,counts,final,project=project,number=number,training=self.cfg.get('training'),
+            issue_sha=hashes['ISSUE.json'],journal_pins=journal_pins,vom_sha=vom.digest,
+            source=source,source_sha=sha(source),origins=origins)
+        if scope!=getattr(self,'retention_confirmation',None):
+            self.retention_confirmation=None
+            if scope and ask_retention and messagebox.askyesno(
+                    'Сохранение ранее выполненного УЗК',retention_statement(scope)+'\n\nПодтвердить?',
+                    parent=self.root,default='no'):
+                self.retention_confirmation=scope
+        retained=require_retention(scope,getattr(self,'retention_confirmation',None))
+        return control_plan(source,project,delta,facts,counts,final,allow_manual=True,
+                            retain_registry=retained)[0]
 
-    def synchronized_facts(self):
+    def synchronized_facts(self,*,ask_retention=False):
         from .shared_uzk import find_shared_uzk
         from .catalog_assignments import current_assignments
         from .shipment_sync import synchronize
@@ -360,7 +376,7 @@ class App:
                                      manual_dimensions,length_multiplier,requires_geometry_catalog)
         v=model.visible_vom(self.vom.get())
         source=find_shared_uzk(self.cfg,require=True)
-        plan=self.control_for_shipment(source,v)
+        plan=self.control_for_shipment(source,v,ask_retention=ask_retention)
         profile=model.profile(self.cfg,self.project.get());assignments={}
         if profile.get('catalog'):
             assignments=current_assignments(profile['catalog'],profile['catalog_sha256'],plan)
@@ -386,7 +402,7 @@ class App:
         self.invalidate()
         if not self.project.get() or not self.vom.get():return
         self.shipment_project=self.project.get()
-        try:self.facts=self.synchronized_facts()
+        try:self.facts=self.synchronized_facts(ask_retention=self.adding_marks())
         except Exception as exc:
             # Reopen the current VOM and local defaults without stale approvals.
             self.facts={}
@@ -792,7 +808,7 @@ class App:
         if self.number.get()!=next_number:self.number.set(next_number)
 
     def shipment_facts(self):
-        facts=self.synchronized_facts() if hasattr(self,'synchronized_facts') else deepcopy(self.facts)
+        facts=self.synchronized_facts(ask_retention=True) if hasattr(self,'synchronized_facts') else deepcopy(self.facts)
         if self.new.get() and hasattr(self,'shipment_date'):
             chosen=self.shipment_day()
             if self.numbering_project is not None:model.for_issue(self.numbering_project,chosen)
@@ -894,7 +910,7 @@ class App:
             v=model.visible_vom(self.vom.get())
             from .shared_uzk import current_design_quantity,find_shared_uzk,manual_control_input
             source=find_shared_uzk(self.cfg,require=True)
-            uzk_plan=self.control_for_shipment(source,v)
+            uzk_plan=self.control_for_shipment(source,v,ask_retention=True)
             # An old saved settings.json may predate the third visible field.
             # Enable the single shared source in-memory for the current job;
             # persist it only if the operator saves Settings.
@@ -1535,7 +1551,9 @@ class App:
             self.run('check',{'cfg':self.cfg,'project':self.project.get(),
                               'number':self.number.get(),'vom':self.vom.get(),
                               'facts':current,'new':self.new.get(),'amend':self.adding_marks(),
-                              'amendment_rows':getattr(self,'amendment_rows',None) if self.adding_marks() else None},self.checked)
+                              'amendment_rows':getattr(self,'amendment_rows',None) if self.adding_marks() else None,
+                              'retention_confirmation':getattr(self,'retention_confirmation',None)
+                              if self.adding_marks() else None},self.checked)
         except Exception as exc:
             self.error(exc, task='check')
 
