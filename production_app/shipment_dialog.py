@@ -131,7 +131,26 @@ def open_shipment(app,*,original_rows=None,original_digest=None,draft_rows=None,
             app.vom.set(str(target));app.shipment_rows=shipment.rows
             app.vom_summary.set(shipment.summary());app.write('Отгрузочная ВОМ: '+shipment.summary());window.destroy()
         except Exception as exc:app.error(exc,parent=window)
+    def prepare_clipboard():
+        try:
+            captured=window.clipboard_get()
+        except tk.TclError:
+            app.error('В буфере нет таблицы. Скопируйте ВОМ из Excel.',parent=window);return
+        from .diagnostic_ui import apply_to_app, confirm
+
+        def check_clipboard():
+            if window.clipboard_get()!=captured:
+                raise Stop('Буфер изменился после показа. Подготовьте ВОМ заново.')
+
+        def accepted(result):
+            apply_to_app(app, 'A4', result)
+            window.destroy()
+
+        confirm(app, 'A4', window, clipboard=captured, before_apply=check_clipboard, success=accepted)
+
     ttk.Button(controls,text='Добавить марку',command=add).pack(side='left',padx=6)
+    if original_rows is None:
+        ttk.Button(controls,text='Подготовить ВОМ из буфера…',command=prepare_clipboard).pack(side='left',padx=6)
     ttk.Button(controls,text='Удалить марку',command=remove).pack(side='left',padx=6)
     ttk.Button(controls,text='Отмена',command=window.destroy).pack(side='right')
     ttk.Button(controls,text='ОК',command=accept).pack(side='right',padx=6)

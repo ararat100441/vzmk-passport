@@ -25,9 +25,17 @@ def task(name,request):
     if name=='confirm':return core.confirm(**request)
     if name=='release':return core.release(**request)
     if name=='commit':return core.commit(**request)
-    if name=='readback':return core.readback(**request)
+    if name=='readback':
+        if 'diagnostic_plan' in request:
+            from production_app.diagnostic_recovery import run
+            return run(request['diagnostic_plan'], 'resume')
+        return core.readback(**request)
     if name=='complete':return core.complete(**request)
-    if name=='recover':return core.recover(**request)
+    if name=='recover':
+        if 'diagnostic_plan' in request:
+            from production_app.diagnostic_recovery import run
+            return run(request['diagnostic_plan'], 'rollback')
+        return core.recover(**request)
     if name=='compensate':
         from production_app.compensation import apply
         return apply(**request)
@@ -47,20 +55,33 @@ def main():
     from production_app.progress import bind
     bind(args.request)
     result=None
+    request={}
+
+    def failure(exc):
+        original={'status':'FAIL','error':str(exc),'traceback':traceback.format_exc()}
+        try:
+            from production_app.diagnostics import diagnose, request_details
+            original['diagnostic']=diagnose(exc,task=args.task,context=request_details(request))
+        except Exception as diagnostic_error:
+            original['diagnostic_error']=str(diagnostic_error)
+        return original
+
     try:
         with owned_office(Path(args.office_worker),supervised=True):
-            try:result=task(args.task,read(args.request) if args.request else {})
+            try:
+                request=read(args.request) if args.request else {}
+                result=task(args.task,request)
             except BaseException as exc:
                 # Convert the exception to plain text BEFORE exiting the COM
                 # guard. Traceback frames otherwise retain native references.
-                result={'status':'FAIL','error':str(exc),'traceback':traceback.format_exc()}
+                result=failure(exc)
     except BaseException as exc:
         if isinstance(result,dict) and result.get('status')=='FAIL':
             # Retain the original operation failure when teardown also fails.
             # Both remain blocking; the supervisor still validates ownership.
             result={**result,'cleanup_error':str(exc),
                     'cleanup_traceback':traceback.format_exc()}
-        else:result={'status':'FAIL','error':str(exc),'traceback':traceback.format_exc()}
+        else:result=failure(exc)
     save(args.result,result)
     return 0 if result.get('status')=='PASS' else 1
 

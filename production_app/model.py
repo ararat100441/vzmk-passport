@@ -26,7 +26,9 @@ def columns(registry):
 
 def parse_number(value):
     value=str(value)
-    if not PASSPORT_NUMBER.fullmatch(value):raise Stop('Номер должен иметь формат N/YYYY или N/S/YYYY: '+value)
+    if not PASSPORT_NUMBER.fullmatch(value):
+        raise Stop('Номер должен иметь формат N/YYYY или N/S/YYYY: '+value,
+                   expected='N/YYYY или N/S/YYYY', actual=value)
     ordinal,*series,year=value.split('/')
     return int(ordinal),(series[0] if series else None),year
 
@@ -60,7 +62,15 @@ def select(registry,name):
                    for (row,raw),normalized in TEMPO1_LEGACY_ALIASES.items())):
             raise Stop('ТЭМПО 1: подтверждённые опечатки номеров не совпали со строками 401/407. Реестр не изменён.')
     normalized={(e['row'],str(e['number'])):alias for e,alias in aliases}
-    parsed=[(parse_number(normalized.get((e['row'],str(e['number'])),e['number'])),e) for e in entries]
+    parsed=[]
+    for entry in entries:
+        raw=entry['number']
+        try:
+            parsed.append((parse_number(normalized.get((entry['row'],str(raw)),raw)),entry))
+        except Stop as exc:
+            exc.diagnostic_details.update(project=name,file=getattr(registry,'path',None),sheet=getattr(registry,'sheet',None),
+                                          row=entry['row'],number=str(raw))
+            raise
     if len({str(e['number']) for e in entries})!=len(entries):raise Stop('Дубли номеров у объекта '+name)
     if len({number(*p) for p,e in parsed})!=len(parsed):
         raise Stop('Дубли номеров с учётом подтверждённых опечаток у объекта '+name)

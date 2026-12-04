@@ -392,62 +392,10 @@ class App:
             self.facts={}
             self.write('Фактические результаты требуют проверки: '+str(exc))
 
-    def error(self,exc,*,parent=None):
-        text=str(exc)
-        self.write(text)
-        parent=parent if parent is not None and parent.winfo_exists() else self.root
-
-        previous_grab=parent.grab_current()
-        previous_focus=parent.focus_lastfor()
-        dialog=tk.Toplevel(parent)
-        dialog.withdraw()
-        dialog.title('Не удалось продолжить')
-        dialog.transient(parent)
-
-        def dismiss(_=None):
-            dialog.destroy()
-            return 'break'
-
-        footer=ttk.Frame(dialog,padding=(12,8))
-        footer.pack(side='bottom',fill='x')
-        ok=ttk.Button(footer,text='ОК',command=dismiss)
-        ok.pack(side='right')
-        content=ttk.Frame(dialog,padding=(12,12,12,0))
-        content.pack(fill='both',expand=True)
-        message=tk.Text(content,wrap='word',font=('Segoe UI',10),height=1,width=1,
-                        padx=8,pady=6)
-        scrollbar=ttk.Scrollbar(content,orient='vertical',command=message.yview)
-        message.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side='right',fill='y')
-        message.pack(side='left',fill='both',expand=True)
-        message.insert('1.0',text)
-        message.configure(state='disabled')
-        dialog.protocol('WM_DELETE_WINDOW',dismiss)
-        dialog.bind('<Escape>',dismiss)
-        dialog.bind('<Return>',dismiss)
-
-        screen_w,screen_h=dialog.winfo_screenwidth(),dialog.winfo_screenheight()
-        width,height=min(600,screen_w-40),min(340,screen_h-80)
-        x=parent.winfo_rootx()+(parent.winfo_width()-width)//2
-        y=parent.winfo_rooty()+(parent.winfo_height()-height)//2
-        x=max(0,min(x,screen_w-width-20))
-        y=max(0,min(y,screen_h-height-60))
-        dialog.geometry(f'{width}x{height}+{x}+{y}')
-        try:
-            dialog.update_idletasks()
-            dialog.deiconify()
-            dialog.wait_visibility()
-            dialog.update_idletasks()
-            dialog.grab_set()
-            ok.focus_set()
-            parent.wait_window(dialog)
-        finally:
-            if dialog.winfo_exists():
-                dialog.destroy()
-            if previous_grab is not None and previous_grab.winfo_exists():
-                previous_grab.grab_set()
-            if previous_focus is not None and previous_focus.winfo_exists():
-                previous_focus.focus_set()
+    def error(self, exc, *, parent=None, task=None, context=None, request=None, allow_repair=True):
+        from .diagnostic_ui import present
+        owner = parent if parent is not None and parent.winfo_exists() else self.root
+        present(self, exc, owner, task=task, context=context, request=request, allow_repair=allow_repair)
 
     def choose(self,var,directory):
         if self.active:return
@@ -596,11 +544,8 @@ class App:
             try:
                 path=effective.get('catalog')
                 if not path:raise Stop('Справочник проекта не найден.')
-                from .catalog_ledger import migrate_in_place
-                if not messagebox.askyesno('Справочник — резервная копия',
-                    'Подготовить новую структуру справочника с резервной копией? Общее количество заполняется вручную. Неполная история не даёт подтверждённого остатка.\n'+str(path),parent=dialog):return
-                result=migrate_in_place(path,self.cfg,self.project.get())
-                self.write(str(result));messagebox.showinfo('Справочник',str(result),parent=dialog)
+                from .diagnostic_ui import confirm
+                confirm(self, 'A6', dialog, path=path)
             except Exception as exc:self.error(exc,parent=dialog)
         ttk.Button(dialog,text='Подготовить структуру справочника',command=migrate_catalog).grid(row=7,column=1,sticky='w',pady=6)
 
@@ -610,18 +555,15 @@ class App:
                 if not project:raise Stop('Выберите зарегистрированный объект на главном экране.')
                 path=filedialog.askopenfilename(parent=dialog,title='Действующий справочник выбранного проекта',filetypes=[('Справочник XLSX','*.xlsx')])
                 if not path:return
-                from .project_catalog import resolve_catalog
-                # Resolve the project root without substituting another project.
-                from .first_passport import archive_root_for_project
-                archive=archive_root_for_project(selected['output'].get(),project)
-                roots=[x for x in archive.iterdir() if x.is_dir() and x.name.casefold()==project.casefold()]
-                if len(roots)!=1:raise Stop('Не найдена единственная существующая папка выбранного проекта.')
-                active=resolve_catalog(roots[0],project,path)
-                self.cfg.setdefault('catalog_choices',{})[project]=str(active)
-                save_settings(self.settings_path(),self.cfg);self.invalidate()
-                effective.update(model.profile(self.cfg,project))
-                dialog._source_path_vars[0].set(str(active))
-                self.write('Действующий справочник: '+str(active))
+                from .diagnostic_ui import apply_to_app, confirm
+
+                def catalog_applied(result):
+                    apply_to_app(self, 'A1', result)
+                    effective.update(model.profile(self.cfg,project))
+                    if dialog._source_path_vars:
+                        dialog._source_path_vars[0].set(str(path))
+
+                confirm(self, 'A1', dialog, catalog=path, success=catalog_applied)
             except Exception as exc:self.error(exc,parent=dialog)
         def create_project_catalog():
             try:
@@ -629,10 +571,8 @@ class App:
                 if not folder:return
                 folder=Path(folder).resolve(strict=True)
                 project=self.project.get() if folder.name.casefold()==self.project.get().casefold() else folder.name
-                from .project_catalog import create_catalog
-                result=create_catalog(folder,project,self.cfg)
-                self.write('Создан только справочник: '+result['path'])
-                messagebox.showinfo('Справочник создан',result['path']+'\n'+result['notice'],parent=dialog)
+                from .diagnostic_ui import confirm
+                confirm(self, 'A5', dialog, project=project, folder=str(folder))
             except Exception as exc:self.error(exc,parent=dialog)
         ttk.Button(dialog,text='Создать справочник в существующей папке проекта',command=create_project_catalog).grid(row=10,column=1,sticky='w',pady=5)
         ttk.Button(dialog,text='Выбрать действующий справочник',command=choose_current_catalog).grid(row=11,column=1,sticky='w',pady=5)
@@ -645,6 +585,19 @@ class App:
                                'рабочий реестр ВЗМК, а не текущую копию.')
                 installed=Path(sys.executable).resolve().parent if getattr(
                     sys,'frozen',False) else None
+                if not training:
+                    from .diagnostic_ui import apply_to_app, confirm
+
+                    def paths_applied(result):
+                        retained=self.facts if all(result['cfg'].get(k)==self.cfg.get(k) for k in selected) else {}
+                        dialog.destroy()
+                        apply_to_app(self, 'A1', result)
+                        self.facts=retained
+
+                    confirm(self, 'A1', dialog, success=paths_applied,
+                            registry=selected['registry'].get(), output=selected['output'].get(),
+                            uzk_registry=selected['uzk_registry'].get(), installed_root=str(installed) if installed else None)
+                    return
                 cfg=apply_settings(
                     self.cfg,
                     registry=selected['registry'].get(),
@@ -687,6 +640,15 @@ class App:
 
             def change_visibility(name,closed):
                 try:
+                    if not closed:
+                        from .diagnostic_ui import apply_to_app, confirm
+
+                        def restored(result):
+                            dialog.destroy()
+                            apply_to_app(self, 'A2', result)
+
+                        confirm(self, 'A2', dialog, project=name, success=restored)
+                        return
                     self.cfg=set_closed(self.settings_path(),self.cfg,name,closed=closed)
                     dialog.destroy()
                     self.refresh()
@@ -1575,8 +1537,7 @@ class App:
                               'facts':current,'new':self.new.get(),'amend':self.adding_marks(),
                               'amendment_rows':getattr(self,'amendment_rows',None) if self.adding_marks() else None},self.checked)
         except Exception as exc:
-            self.error('Сначала заполните текущие фактические результаты. '
-                       'Предварительный пакет не создаётся. '+str(exc))
+            self.error(exc, task='check')
 
     def preliminary_ready(self,result):
         self.preliminary=result;self.preview_pdf=result['preview_pdf']
@@ -1589,7 +1550,9 @@ class App:
     def review_preliminary(self):
         if not self.preliminary or not self.preview_pdf:return
         try:open_external(self.preview_pdf)
-        except Exception as exc:self.error('Не удалось открыть предварительный PDF: '+str(exc));return
+        except Exception as exc:
+            self.error(Stop('Не удалось открыть предварительный PDF: '+str(exc),
+                            diagnostic_code='PDF_OPEN',file=self.preview_pdf));return
         summary=self.preliminary['summary']
         text=('Проект: '+self.project.get()+'\nПаспорт: '+self.number.get()+'\nДата отгрузки: '+self.shipment_date.get()+
               '\n'+str(summary['quantity'])+' изделий / '+summary['mass_kg']+' кг / '+summary['area_m2']+' м²'+
@@ -1624,7 +1587,9 @@ class App:
                  result['folder']+'\n\nОткрыть черновой PDF?')
         if messagebox.askyesno('Черновой пакет — без выпуска',message):
             try:open_external(self.preview_pdf)
-            except OSError as exc:self.error('Не удалось открыть PDF: '+str(exc))
+            except OSError as exc:
+                self.error(Stop('Не удалось открыть PDF: '+str(exc),
+                                diagnostic_code='PDF_OPEN',file=self.preview_pdf))
         else:self.write('Просмотр отложен. Черновики сохранены; выпуск не выполнялся.')
 
     def check_official(self):
@@ -1820,6 +1785,8 @@ class App:
                                               parent=self.root,minvalue=1,maxvalue=len(entries))
                 if index is None:return
             journal,phase,target,identity=entries[index-1]
+            from .diagnostic_ui import guarded_recovery
+            if guarded_recovery(self,journal,phase):return
             label=f'{identity}\nФаза: {phase}\nЖурнал: {journal}'
             if phase=='NEEDS_READBACK':
                 choice=messagebox.askyesnocancel('Выпуск ожидает проверки',label+
@@ -1878,15 +1845,28 @@ class App:
         try:
             if error is not None:raise error
             r=result;self.result_path=str(root/'result.json')
-            if code or r['status']!='PASS':raise Stop(str(r.get('error',r))+'\nЖурнал: '+str(root))
+            if code or r['status']!='PASS':raise Stop(str(r.get('error',r)))
             for b,state in zip(self.buttons,states):b.configure(state=state)
             self.progress.configure(text='Проверка завершена.');callback(r)
         except Exception as exc:
             self.invalidate()
             self.progress.configure(text='Операция остановлена. Откройте сообщение об ошибке.')
-            self.error(exc)
-            if task in ('commit','readback','complete'):
+            self.report_worker_error(exc, root, task, result if error is None else None)
+            if task in ('commit','readback','complete','recover'):
                 self.write('Проверьте состояние выпуска в окне «Незавершённые операции / восстановление».')
+
+    def report_worker_error(self, exc, root, task, result):
+        try:
+            request=read(root/'request.json')
+        except (OSError, ValueError):
+            request={}
+        result=result if isinstance(result, dict) else {}
+        worker=result.get('worker_result') or result
+        worker=worker if isinstance(worker, dict) else {}
+        diagnostic=worker.get('diagnostic') if worker.get('error')==str(exc) else None
+        self.error(diagnostic or exc, task=task, request=request,
+                   context={'job':str(root), 'office_supervisor':result.get('office_supervisor'),
+                            'Завершение Office':worker.get('cleanup_error')})
 
     def prepared(self,result):
         self.write('Word и Excel подготовлены: '+str(result['files'])+' файлов.')
@@ -1899,7 +1879,8 @@ class App:
             d=read(self.plan)
             open_external(self.preview_pdf)
         except Exception as exc:
-            self.error('Не удалось открыть подготовленный PDF: '+str(exc))
+            self.error(Stop('Не удалось открыть подготовленный PDF: '+str(exc),
+                            diagnostic_code='PDF_OPEN',file=self.preview_pdf))
             return
         message=('Выпуск комплекта документов\n'
                  'Проект: '+str(d['project'])+'\n'

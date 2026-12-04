@@ -139,7 +139,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None):
     if unfinished:
         journal=unfinished[0];state=journal_read(journal)
         identity=' · '.join(str(state[k]) for k in ('project','number') if state.get(k))
-        raise Stop('Есть незавершённая операция '+identity+' ('+state['phase']+'). Откройте «Восстановление»: '+str(journal))
+        raise Stop('Есть незавершённая операция '+identity+' ('+state['phase']+'). Откройте «Восстановление»: '+str(journal),
+                   diagnostic_code='PENDING',journal=str(journal),phase=state['phase'])
     r=read_registry(registry);p=model.select(r,project)
     if amend and new:raise Stop('Добавление марок требует существующего паспорта.')
     if new:
@@ -838,9 +839,11 @@ def post_commit_context(journal):
     return s,d,registry,target
 
 
-def readback(journal):
+def readback(journal, *, expected_state=None):
     report('Проверяются хеши опубликованного комплекта и учёта')
     s,d,registry,target=post_commit_context(journal)
+    if expected_state is not None and digest(s)!=expected_state:
+        raise Stop('Состояние изменилось после подтверждения. Откройте диагностику заново.')
     if s.get('participants'):
         from .coordinated import verify_current,native_readback
         verify_current(s);native_readback(s,d)
@@ -881,8 +884,10 @@ def readback(journal):
     return {'status':'PASS','task':'readback','plan':s['plan'],'journal':str(journal),
             'print_pdf_pages':print_manifest['pages']}
 
-def complete(journal,readback_result):
+def complete(journal,readback_result,*,expected_state=None):
     journal=post_commit_path(journal);s,d,registry,target=post_commit_context(journal)
+    if expected_state is not None and digest(s)!=expected_state:
+        raise Stop('Состояние изменилось после подтверждения. Откройте диагностику заново.')
     supervisor_proof(readback_result,'readback',s['plan'])
     if s.get('participants'):
         if s['phase']!='NEEDS_READBACK':raise Stop('Неверная фаза завершения.')
@@ -901,8 +906,10 @@ def complete(journal,readback_result):
     return {'status':'PASS','state':'ГОТОВО','folder':s['target'],'journal':str(journal),
             'backup':s['backup'],'print_pdf':str(Path(s['target'])/print_name)}
 
-def recover(journal):
+def recover(journal, *, expected_state=None, expected_hashes=None, expected_folders=None):
     journal=safe(journal);s=journal_read(journal);registry=safe(s['registry'])
+    if expected_state is not None and digest(s)!=expected_state:
+        raise Stop('Состояние изменилось после подтверждения. Откройте диагностику заново.')
     if journal.parent.parent!=registry.parent/'.vzmk-operations' or journal.parent.name!=s['id']:raise Stop('Журнал вне папки операций выбранного реестра.')
     if s['phase']=='COMPENSATED':return {'status':'PASS','phase':'COMPENSATED'}
     if s['phase']=='COMPENSATING':
@@ -910,7 +917,8 @@ def recover(journal):
         return recover_interrupted(journal)
     if s.get('participants'):
         from .coordinated import recover as recover_accounting
-        return recover_accounting(journal,s)
+        if expected_hashes is None:return recover_accounting(journal,s)
+        return recover_accounting(journal,s,expected_hashes=expected_hashes,expected_folders=expected_folders)
     if s['phase'] in ('COMPLETE','ROLLED_BACK','ABORTED'):return {'status':'PASS','phase':s['phase']}
     backup=journal.parent/'backup.xlsx'
     if not backup.exists() and s['phase']=='STARTED':

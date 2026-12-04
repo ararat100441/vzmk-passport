@@ -331,7 +331,7 @@ def complete(journal,state):
     return result
 
 
-def recover(journal,state):
+def recover(journal,state,*,expected_hashes=None,expected_folders=None):
     from .core import journal_write,require_current_journal,recovery_archive,unpublish_for_recovery
     if state['phase'] in ('COMPLETE','ROLLED_BACK','ABORTED'):return {'status':'PASS','phase':state['phase']}
     stage=Path(journal).parent;registry=safe(state['registry'])
@@ -346,10 +346,13 @@ def recover(journal,state):
         payloads=_lock_all(stack,participants,True,allow_missing=True)
         require_current_journal(journal, state)
         changed=[]
+        backups={}
         # Validate EVERY participant and EVERY document BEFORE restoring any.
         for item, previous_path in zip(participants,displaced):
             path=Path(item['path']);payload=payloads[item['path']]
             current=hashlib.sha256(payload).hexdigest() if payload is not None else None
+            if expected_hashes is not None and current!=expected_hashes[item['path']]:
+                raise Stop('Состояние изменилось после подтверждения: '+str(path))
             if current is None:
                 # ReplaceFileW can move the original before failing to install the new file.
                 local=path.with_name('.vzmk-candidate-'+state['id']+'-'+item['role']+path.suffix)
@@ -363,9 +366,12 @@ def recover(journal,state):
                 raise Stop('Внешнее изменение '+str(path)+'; автоматический откат всех файлов запрещён.')
             if current!=item['original_sha256']:
                 backup=safe(item['backup'])
-                if (backup!=stage/('backup-'+item['role']+path.suffix) or not backup.is_file()
-                        or sha(backup)!=item['original_sha256']):
+                if backup!=stage/('backup-'+item['role']+path.suffix) or not backup.is_file():
                     raise Stop('Резервная копия повреждена '+item['role'])
+                original=stack.enter_context(locked_file(backup))
+                if hashlib.sha256(original).hexdigest()!=item['original_sha256']:
+                    raise Stop('Резервная копия повреждена '+item['role'])
+                backups[str(path)]=original
                 changed.append(item)
         target=safe(state['target'])
         previous=safe(state.get('previous_target',state['target']))
@@ -378,12 +384,15 @@ def recover(journal,state):
                 raise Stop('Исходный комплект изменён после сбоя; откат запрещён.')
             if archived.exists() and previous!=target and previous.exists():
                 raise Stop('Прежняя папка уже занята; откат запрещён.')
-        require_disk_space((item['path'],Path(item['backup']).stat().st_size) for item in changed)
-        published=target.exists() and (not original_docs or archived.exists())
+        require_disk_space((item['path'],len(backups[item['path']])) for item in changed)
+        observed_folders={'target':target.exists(),'previous':previous.exists(),'archived':archived.exists()}
+        if expected_folders is not None and observed_folders!=expected_folders:
+            raise Stop('Папки выпуска изменились после подтверждения. Откройте диагностику заново.')
+        published=observed_folders['target'] and (not original_docs or archived.exists())
         unpublish_for_recovery(stage, state, target, published)
         for item in reversed(changed):
             path=Path(item['path']);restore=path.with_name('.vzmk-restore-'+uuid4().hex+path.suffix)
-            _write_bytes(restore,Path(item['backup']).read_bytes())
+            _write_bytes(restore,backups[str(path)])
             if payloads[item['path']] is None:
                 restore.rename(path)  # Windows fails if another process created the missing name.
             else:

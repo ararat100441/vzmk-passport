@@ -186,7 +186,14 @@ def validate_stock(path,project,number,quantities,registered=None,*,original_qua
             mark=str(raw).strip()
             if mark in rows:raise Stop('Дублирующаяся марка в справочнике '+mark)
             rows[mark]=no
-        if s.max_column!=5+len(data['history']):raise Stop('В справочнике есть неучтённые столбцы отгрузок.')
+        expected_column=5+len(data['history'])
+        if s.max_column!=expected_column:
+            raise Stop('В справочнике есть неучтённые столбцы отгрузок.',
+                       diagnostic_code='CATALOG_COLUMNS', project=project, number=number,
+                       catalog=str(source), file=str(source), sheet=s.title,
+                       expected='A:'+get_column_letter(expected_column),
+                       actual='A:'+get_column_letter(s.max_column),
+                       column=get_column_letter(min(expected_column,s.max_column)+1))
         for col,h in enumerate(data['history'],6):
             missing_marks = [mark for mark in h['quantities'].keys() - rows.keys()
                              if quantity(h['quantities'][mark], 'История ' + mark, True)]
@@ -226,7 +233,11 @@ def validate_stock(path,project,number,quantities,registered=None,*,original_qua
                 if not 0 <= final - requested <= previous:
                     raise Stop('Несовместимы исходные, добавленные и итоговые количества ' + mark)
                 requested = max(0, final - previous)
-            if requested>available[mark]:raise Stop(f'Марка {mark}: доступный остаток {available[mark]}, запрошено {requested}.')
+            if requested>available[mark]:
+                raise Stop(f'Марка {mark}: доступный остаток {available[mark]}, запрошено {requested}.',
+                           diagnostic_code='STOCK_SHORT', catalog=str(source),file=str(source),
+                           sheet=s.title,cell=f'E{rows[mark]}',mark=mark,expected=str(requested),
+                           actual=str(available[mark]))
         if sha(source)!=before:raise Stop('Справочник изменился во время проверки остатков.')
         return {**data,'stock_warnings':warnings}
     finally:b.close()

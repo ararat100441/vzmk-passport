@@ -13,6 +13,7 @@ class RecoveryChoiceTests(unittest.TestCase):
         self.app.cfg = {'registry': 'registry.xlsx'}
         self.app.root = Mock()
         self.app.result_path = 'readback-result.json'
+        self.app.report_worker_error.side_effect = lambda *args: gui.App.report_worker_error(self.app, *args)
         self.states = {
             Path('A/journal.json'): {'phase': 'DOCUMENTS_PUBLISHED', 'target': 'Первый объект'},
             Path('B/journal.json'): {'phase': 'NEEDS_READBACK', 'target': 'Выход', 'project': 'Второй объект', 'number': '2/2026'},

@@ -90,17 +90,22 @@ class FactsErrorDialog(unittest.TestCase):
 
             def inspect_and_close():
                 dialog = next((w for w in facts.winfo_children() if isinstance(w, tk.Toplevel)), None)
+                if dialog is None or not dialog.winfo_viewable():
+                    root.after(30, inspect_and_close)
+                    return
+                button = next(w for w in descendants(dialog)
+                              if w.winfo_class() == 'TButton' and w['text'] == 'Закрыть')
+                if not button.winfo_viewable():
+                    root.after(30, inspect_and_close)
+                    return
                 try:
-                    self.assertIsNotNone(dialog)
                     self.assertEqual(facts.grab_current(), dialog)
                     self.assertEqual(str(dialog.transient()), str(facts))
                     editor = next(w for w in descendants(dialog) if isinstance(w, tk.Text))
-                    self.assertEqual(editor.get('1.0', 'end-1c'), text)
+                    self.assertIn(text, editor.get('1.0', 'end-1c'))
                     self.assertLess(editor.yview()[1], 1.0)
                     editor.yview_moveto(1.0)
                     self.assertEqual(editor.yview()[1], 1.0)
-                    button = next(w for w in descendants(dialog) if w.winfo_class() == 'TButton')
-                    self.assertTrue(button.winfo_viewable())
                     if use_close_button:
                         button.invoke()
                     else:

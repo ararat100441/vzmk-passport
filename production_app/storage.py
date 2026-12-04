@@ -2,7 +2,11 @@ import contextlib,hashlib,json,os,stat
 from pathlib import Path
 from uuid import uuid4
 
-class Stop(RuntimeError): pass
+class Stop(RuntimeError):
+    def __init__(self, *args, diagnostic_code=None, **details):
+        super().__init__(*args)
+        self.diagnostic_code = diagnostic_code
+        self.diagnostic_details = details
 
 def sha(path):
     """Hash without materializing the whole workbook/PDF in RAM."""
@@ -59,7 +63,8 @@ def _safe_path(path,*,check_hardlinks):
             links=identity['links']
         else:links=path.stat().st_nlink
         if check_hardlinks:
-            if links>1:raise Stop('Hardlink недопустим: '+str(path))
+            if links>1:raise Stop('Hardlink недопустим: '+str(path),
+                                  diagnostic_code='HARDLINK',file=str(path),link_count=links)
             if links!=1:raise Stop('Не удалось подтвердить единственное имя файла: '+str(path))
     return path.resolve()
 
@@ -102,4 +107,6 @@ def pins(paths):return {str(safe(p)):sha(p) for p in paths}
 
 def verify_pins(values):
     for p,h in values.items():
-        if sha(safe(p))!=h:raise Stop('SHA-256 изменился: '+p)
+        actual=sha(safe(p))
+        if actual!=h:raise Stop('SHA-256 изменился: '+p,diagnostic_code='INPUT_CHANGED',
+                                file=str(p),expected=h,actual=actual)

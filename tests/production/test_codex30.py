@@ -43,6 +43,7 @@ class SettingsPaths(unittest.TestCase):
             def get_children(self):return list(self.rows)
             def item(self,item,key):return self.rows[item]
             def destroy(self):pass
+            def winfo_exists(self):return False
         cfg={'registry':'R.xlsx','output':'Documents','uzk_registry':'U.xlsm','training':False}
         with TemporaryDirectory() as tmp, ExitStack() as stack:
             app=SimpleNamespace(active=False,root=object(),cfg=dict(cfg),project=SimpleNamespace(get=lambda:'P'),vom=SimpleNamespace(get=lambda:'V.xlsx'),facts={'marks':[]},fit=lambda *a:None,editable=lambda *a,**kw:None,write=lambda *a:None,error=errors.append,choose=lambda *a:None,settings_path=lambda:Path(tmp)/'settings.json',invalidate=lambda:None,refresh=lambda:None)
@@ -60,7 +61,20 @@ class SettingsPaths(unittest.TestCase):
             values=[live[w.options['textvariable']].get() if w.options['textvariable'] in live else None for w in widgets if 'textvariable' in w.options]
             self.assertEqual(values,['R.xlsx','Documents','U.xlsm','Catalog.xlsx','Profiles.xlsx'])
             if store:
-                next(w.options['command'] for w in widgets if w.options.get('text')=='Сохранить рабочие пути')()
+                from production_app import diagnostic_actions, diagnostic_dialog
+                def apply(proposal):
+                    save(app.settings_path(), cfg)
+                    return {'cfg': cfg, 'message': 'DEV'}
+                with patch.object(diagnostic_actions, 'preview', return_value={'changes': [], 'files': []}) as preview, \
+                     patch.object(diagnostic_actions, 'apply', side_effect=apply) as fix, \
+                     patch.object(diagnostic_dialog, 'show_action', side_effect=[False, True]), \
+                     patch.object(gui.messagebox, 'showinfo'):
+                    command = next(w.options['command'] for w in widgets if w.options.get('text')=='Сохранить рабочие пути')
+                    command()
+                    self.assertFalse(app.settings_path().exists())
+                    command()
+                    fix.assert_called_once()
+                    self.assertEqual([preview.call_args.kwargs[k] for k in ('registry', 'output', 'uzk_registry')], ['R.xlsx','Documents','U.xlsm'])
                 self.assertEqual(errors,[])
                 self.assertEqual(read(Path(tmp)/'settings.json')['registry'],'R.xlsx')
                 # CODEX34: Settings saves paths only; ГОСТ lives in Facts.
