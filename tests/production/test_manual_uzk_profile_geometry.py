@@ -114,13 +114,7 @@ def test_missing_source_requires_dimensions_with_exact_mark_context(tmp_path):
 
 
 def test_manual_selection_does_not_guess_between_standards(profiles):
-    book = load_workbook(profiles)
-    second = [cell.value for cell in book.active[3]]
-    second[3] = 'ГОСТ Р 57837-2017'
-    second[4] = 396
-    book.active.append(second)
-    book.save(profiles)
-    book.close()
+    add_other_standard(profiles)
     selection = GeometrySelection(profiles, {}, 'DEV')
     assert selection.resolve('Б8-24', '40Б1', allow_default=False) == ''
     assert selection.resolve('Б8-24', '40Б1', saved_standard=STANDARD, allow_default=False) == STANDARD
@@ -146,6 +140,97 @@ def test_gui_shipment_facts_accept_automatic_manual_geometry(profiles, monkeypat
         project_facts=lambda _: saved, control_for_shipment=lambda *_args, **_kwargs: plan,
     )
     app.synchronized_facts = lambda **kwargs: gui.App.synchronized_facts(app, **kwargs)
+    row, = gui.App.shipment_facts(app)['marks']
+    assert row['standard'] == STANDARD and row['uzk_manual_requested'] == 1
+    assert not acts.has_manual_geometry(row)
+
+
+def test_worker_gate_validates_source_and_skips_manual_override(profiles):
+    from production_app.geometry_selection import manual_geometry_options
+
+    add_other_standard(profiles)
+    row = {'mark': 'М', 'profile': '40Б1', 'standard': STANDARD, 'uzk_quantity': 1}
+    with pytest.raises(Stop, match='справочник геометрии изменился'):
+        manual_geometry_options(profiles, {}, 'DEV', [row], expected_sha='wrong')
+    with pytest.raises(Stop) as failure:
+        manual_geometry_options(profiles, {}, 'DEV', [row], expected_sha=sha(profiles))
+    assert failure.value.diagnostic_code == 'GEOMETRY_MANUAL_STANDARD'
+    overrides = {**row, 'uzk_length_mm': '100', 'uzk_thickness_mm': '7'}
+    assert manual_geometry_options(None, {}, 'DEV', [overrides], expected_sha=None) == {}
+    assert manual_geometry_options(None, {}, 'DEV', [{**row, 'uzk_quantity': 0}],
+                                   expected_sha=None) == {}
+
+
+def test_confirmation_remains_scoped_and_must_still_be_available(profiles):
+    selector = GeometrySelection(profiles, {}, 'DEV')
+    row = {'mark': 'М', 'profile': '16П', 'standard': 'АВТО', 'uzk_quantity': 1}
+    selector.apply_manual_standards([row])
+    assert row['standard'] == 'ГОСТ 8240-97'
+    add_other_standard(profiles)
+    selector = GeometrySelection(profiles, {}, 'DEV')
+    selector.choose('М', '40Б1', 'ГОСТ Р 57837-2017', individual=False)
+    other = {**row, 'mark': 'N', 'profile': '40Б1'}
+    selector.apply_manual_standards([other])
+    assert other['standard'] == 'ГОСТ Р 57837-2017'
+    book = load_workbook(profiles)
+    book.active.delete_rows(4)
+    book.save(profiles)
+    book.close()
+    with pytest.raises(Stop, match='Ранее выбранный ГОСТ') as failure:
+        GeometrySelection(profiles, selector.settings(), 'DEV').apply_manual_standards([other])
+    assert failure.value.diagnostic_code == 'GEOMETRY_MANUAL_STANDARD'
+
+
+def add_other_standard(path):
+    book = load_workbook(path)
+    second = [cell.value for cell in book.active[3]]
+    second[3], second[4] = 'ГОСТ Р 57837-2017', 396
+    book.active.append(second)
+    book.save(path)
+    book.close()
+
+
+def test_registry_default_or_cached_standard_cannot_confirm_manual(profiles):
+    add_other_standard(profiles)
+    selector = GeometrySelection(profiles, {}, 'DEV')
+    assert selector.resolve('Б8-24', '40Б1') == STANDARD
+    manual = {'mark': 'Б8-24', 'profile': '40Б1', 'uzk_quantity': 1, 'standard': STANDARD}
+    with pytest.raises(Stop) as failure:
+        selector.apply_manual_standards([manual])
+    issue = diagnose(failure.value)
+    assert issue['code'] == 'GEOMETRY_MANUAL_STANDARD'
+    assert issue['details']['profile'] == '40Б1'
+    assert issue['details']['mark'] == 'Б8-24'
+    assert STANDARD in issue['cause']
+    assert not selector.exceptions and not selector.shared
+    selector.choose('Б8-24', '40Б1', STANDARD, individual=True)
+    reloaded = GeometrySelection(profiles, selector.settings(), 'DEV')
+    reloaded.apply_manual_standards([manual])
+    assert manual['standard'] == STANDARD
+
+
+def test_manual_standard_requires_approval_in_normal_gui_issue(profiles,monkeypatch):
+    from production_app import gui, shared_uzk
+
+    add_other_standard(profiles)
+    vom = SimpleNamespace(rows=[('Б8-24', 'Балка', 2)])
+    plan = {'Б8-24': {'uzk_quantity': 1, 'manual_limit': 1}}
+    saved = {'marks': [{'mark': 'Б8-24', 'profile': '40Б1', 'standard': STANDARD,
+                        'uzk_manual_requested': 1, 'uzk_length_mm': '', 'uzk_thickness_mm': ''}]}
+    monkeypatch.setattr(gui.model, 'visible_vom', lambda _: vom)
+    monkeypatch.setattr(gui.model, 'profile', lambda *_: {})
+    monkeypatch.setattr(shared_uzk, 'find_shared_uzk', lambda *_args, **_kwargs: profiles.parent/'УЗК.xlsm')
+    app = SimpleNamespace(
+        cfg={'profiles_workbook': str(profiles), 'training': True},
+        project=SimpleNamespace(get=lambda: 'DEV'), number=SimpleNamespace(get=lambda: '2/2026'),
+        new=SimpleNamespace(get=lambda: True), vom=SimpleNamespace(get=lambda: 'DEV'),
+        project_facts=lambda _: saved, control_for_shipment=lambda *_args, **_kwargs: plan,
+    )
+    app.synchronized_facts = lambda **kwargs: gui.App.synchronized_facts(app, **kwargs)
+    with pytest.raises(Stop) as failure:
+        gui.App.shipment_facts(app)
+    assert diagnose(failure.value)['code'] == 'GEOMETRY_MANUAL_STANDARD'
+    app.cfg['geometry_mark_exceptions'] = {'DEV': {'Б8-24': {'profile': '40Б1', 'standard': STANDARD}}}
     row, = gui.App.shipment_facts(app)['marks']
     assert row['standard'] == STANDARD and row['uzk_manual_requested'] == 1
     assert not acts.has_manual_geometry(row)

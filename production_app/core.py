@@ -250,6 +250,9 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
         design_vom=geometry_vom if amend else v
         options={'expected_sha':cfg.get('profiles_workbook_sha256') or profile_geometry_sha} if profile_geometry_source else {}
         if shared_uzk is not None:
+            from .geometry_selection import manual_geometry_options
+            options.update(manual_geometry_options(profile_geometry_source,cfg,project,manual_geometry,
+                                                    expected_sha=options.get('expected_sha')))
             computed=calculate_current_geometry(design_vom,registry_geometry,manual_geometry,profile_geometry_source,**options)
         else:
             computed=calculate_design_characteristics(design_vom,geometry_facts,profile_geometry_source,**options)

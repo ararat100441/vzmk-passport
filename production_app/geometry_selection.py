@@ -6,7 +6,7 @@ Automatic defaults are engineering suggestions, never proof of compliance.
 from copy import deepcopy
 from pathlib import Path
 from profiles_stage4.model import normalize_profile,profile_family_matches
-from .automatic_acts import _approved_rows,requires_geometry_catalog
+from .automatic_acts import _approved_rows,manual_geometry_issue,requires_geometry_catalog
 from .storage import Stop,sha
 
 
@@ -39,22 +39,47 @@ class GeometrySelection:
         return list(dict.fromkeys(p['standard'] for _,p in self.known.get(self.key(profile),[])
                                   if p['standard'] and profile_family_matches(profile,p['family'])))
 
-    def resolve(self,mark,profile,*,saved_standard='',allow_default=True):
-        if not str(profile or '').strip():return ''  # no invented profile
-        key=self.key(profile);options=self.options(profile)
-        if not options:raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
+    def confirmed_standard(self,mark,profile):
+        key=self.key(profile)
         exception=self.exceptions.get(mark,{})
         chosen=exception.get('standard') if exception.get('profile')==key else None
-        # r6 stored explicitly saved mark choices. Preserve them as individual
-        # exceptions on first migration, never overwrite them with a new default.
-        if not chosen and mark in self.legacy:
-            chosen=self.legacy[mark]
-            self.exceptions[mark]={'profile':key,'standard':chosen}
-        chosen=chosen or self.shared.get(key) or saved_standard
+        return chosen or self.legacy.get(mark) or self.shared.get(key)
+
+    def resolve(self,mark,profile,*,saved_standard='',allow_default=True):
+        if not str(profile or '').strip():return ''  # no invented profile
+        options=self.options(profile)
+        if not options:raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
+        chosen=self.confirmed_standard(mark,profile) or saved_standard
         if chosen and chosen not in options:
             raise Stop('Изменился источник Профили.xlsx: сохранённый ГОСТ «'+chosen+
                        '» для профиля '+profile+' (марка '+mark+') больше недопустим. Проверьте источник и явно выберите ГОСТ заново.')
         return chosen or (options[0] if allow_default or len(options)==1 else '')
+
+    def manual_standard(self,row,*,require_choice=True):
+        """Only an explicit choice or a unique applicable standard is evidence."""
+        mark=row['mark']
+        profile=str(row.get('profile') or '').strip()
+        options=self.options(profile) if profile else []
+        if not options:
+            raise manual_geometry_issue(row,'Нет применимого ГОСТ / НД в утверждённом Профили.xlsx.')
+        chosen=self.confirmed_standard(mark,profile)
+        if chosen in options:
+            return chosen
+        if not chosen and len(options)==1:
+            return options[0]
+        if not require_choice:
+            return ''
+        reason=(f'Ранее выбранный ГОСТ «{chosen}» отсутствует среди применимых.'
+                if chosen else 'Для ручного УЗК подходящих ГОСТ несколько. Выбор не подтверждён.')
+        raise Stop(f'УЗК: марка {mark}, профиль {profile}. {reason} '
+                   f'Доступны: {", ".join(options)}. Выберите ГОСТ в «Фактических результатах».',
+                   diagnostic_code='GEOMETRY_MANUAL_STANDARD', mark=mark, profile=profile,
+                   standard=chosen or 'не подтверждён', geometry_fields='L и S', file=str(self.path))
+
+    def apply_manual_standards(self,rows):
+        for row in rows:
+            if requires_geometry_catalog([row]):
+                row['standard']=self.manual_standard(row)
 
     def choose(self,mark,profile,standard,*,individual):
         key=self.key(profile)
@@ -73,3 +98,13 @@ class GeometrySelection:
 
     def verify_source(self):
         if sha(self.path)!=self.pin:raise Stop('Изменился источник Профили.xlsx после выбора ГОСТ. Откройте фактические результаты заново.')
+
+
+def manual_geometry_options(path,cfg,project,rows,*,expected_sha):
+    if not requires_geometry_catalog(rows):
+        return {}
+    selection=GeometrySelection(path,cfg,project)
+    if selection.pin!=expected_sha:
+        raise Stop('УЗК: справочник геометрии изменился после выбора.',diagnostic_code='GEOMETRY_SOURCE')
+    selection.apply_manual_standards(rows)
+    return {'approved_rows':selection.known}

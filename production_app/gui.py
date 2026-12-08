@@ -399,17 +399,13 @@ class App:
                 if row is None:
                     raise
                 raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+            selection.apply_manual_standards(manual)
             for original,registered,entered in zip(data['marks'],registry,manual,strict=True):
                 row,uses_registry=geometry_choice_input(registered,entered)
                 if row is None:
                     continue
-                try:
-                    original['standard']=selection.resolve(row['mark'],row['profile'],
-                        saved_standard=row['standard'],allow_default=uses_registry)
-                except Stop as exc:
-                    if uses_registry:
-                        raise
-                    raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+                original['standard']=(selection.resolve(row['mark'],row['profile'],saved_standard=row['standard'])
+                                      if uses_registry else entered['standard'])
         self.cfg['uzk_registry']=str(source);self.cfg['use_shared_uzk']=True
         return data
 
@@ -1303,24 +1299,30 @@ class App:
             return available.options(row['profile']) if available else []
         def update_standards():
             nonlocal standard_text
-            errors=[]
+            errors=[];pending=[]
             positive=False
             for item in grid.get_children():
                 vals=list(grid.item(item,'values'))
                 try:
                     entered=row_facts(item)
                     positive=positive or bool(geometry_row(entered)['uzk_quantity'])
-                    row,registry=geometry_profile_input(entered)
+                    registry,manual=current_geometry_inputs([entered],uzk_plan)
+                    row,uses_registry=geometry_choice_input(registry[0],manual[0])
                     if row is None:continue
                     available=geometry_selection()
                     if available:
-                        try:
+                        if uses_registry:
                             vals[4]=available.resolve(row['mark'],row['profile'],
-                                                      saved_standard=row['standard'],allow_default=registry)
-                        except Stop as exc:
-                            if registry:
-                                raise
-                            raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+                                                      saved_standard=row['standard'])
+                        if requires_geometry_catalog(manual):
+                            confirmed=available.manual_standard(manual[0],require_choice=False)
+                            if not uses_registry:
+                                vals[4]=confirmed
+                            if not confirmed:
+                                note=f"{row['mark']} ({row['profile']}): выберите ГОСТ для ручного УЗК."
+                                if uses_registry:
+                                    note+=f' «{vals[4]}» показан для реестровой части.'
+                                pending.append(note)
                 except Stop as exc:errors.append(str(exc))
                 grid.item(item,values=vals)
             text=('Проверьте ГОСТ / НД по проекту. Для реестрового УЗК сохраняется штатный выбор по умолчанию. '
@@ -1333,12 +1335,13 @@ class App:
                 text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. При пустых L и S геометрия берётся из Профили.xlsx.'
             if positive and self.adding_marks():
                 text+='\nПри корректировке L и S в таблице относятся к добавляемому контролю.'
+            if pending:text+='\n'+'\n'.join(pending)
             if errors:text+='\n'+'\n'.join(errors)
             standard_text=text
             standard_status.configure(text=standard_text)
             return errors
-        def changed_standard(item,col,old,new):
-            if col==4 and new!=old and selection:
+        def changed_standard(item,col,old,new,*,picked):
+            if col==4 and picked and new and selection:
                 vals=list(grid.item(item,'values'))
                 scope=messagebox.askyesnocancel('Область выбора ГОСТ',
                     'Применить «'+new+'» ко всем маркам с профилем '+str(vals[1])+'?\n'
@@ -1378,6 +1381,8 @@ class App:
                 if selection_error and not auto and requires_geometry_catalog(manual):
                     row=next(r for r in manual if requires_geometry_catalog([r]))
                     raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(selection_error))
+                if auto:
+                    auto.apply_manual_standards(manual)
                 parts=calculate_current_geometry(
                     replace(v,rows=tuple(r for r in v.rows if r[0] in picked)),registry,manual,
                     auto.path if auto else None,expected_sha=auto.pin if auto else None,
@@ -1528,15 +1533,16 @@ class App:
                 entry=ttk.Entry(tree);entry.insert(0,tree.item(item,'values')[col])
             entry.place(x=x,y=y,width=w,height=h);entry.focus_set()
             if col in advance:entry.selection_range(0,'end')
-            def done(e=None):
+            def done(e=None,*,picked=False):
                 if not entry.winfo_exists():return
                 values=list(tree.item(item,'values'))
                 old=values[col]
-                values[col]=entry.get()
+                if col not in (choices or {}) or picked:
+                    values[col]=entry.get()
                 tree.item(item,values=values)
                 tree._pending_editor_commit=None
                 entry.destroy()
-                if on_cell_change:on_cell_change(item,col,old,values[col])
+                if on_cell_change:on_cell_change(item,col,old,values[col],picked=picked)
                 if on_change:on_change()
             tree._pending_editor_commit=done
             def lost_focus(e=None):
@@ -1559,7 +1565,7 @@ class App:
             entry.bind('<Return>',next_cell if col in advance else done)
             if col in advance:entry.bind('<Tab>',next_cell)
             entry.bind('<FocusOut>',lost_focus)
-            if col in (choices or {}):entry.bind('<<ComboboxSelected>>',done)
+            if col in (choices or {}):entry.bind('<<ComboboxSelected>>',lambda event:done(event,picked=True))
             return True
         tree.bind('<Double-1>',edit)
 

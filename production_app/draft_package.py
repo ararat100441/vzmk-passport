@@ -243,11 +243,14 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
     if any(row['uzk_quantity'] for row in rows):
         from .automatic_acts import (current_geometry_source,current_geometry_inputs,
                                      calculate_current_geometry,apply_length_multipliers)
+        from .geometry_selection import manual_geometry_options
         registry_geometry,manual_geometry=current_geometry_inputs(rows,planned)
         geometry=current_geometry_source(cfg,registry_geometry,manual_geometry)
         geometry_pin=(cfg.get('profiles_workbook_sha256') or sha(geometry)) if geometry else None
         design=calculate_current_geometry(v,registry_geometry,manual_geometry,geometry,
-                                          expected_sha=geometry_pin)
+                                          expected_sha=geometry_pin,
+                                          **manual_geometry_options(geometry,cfg,project,manual_geometry,
+                                                                    expected_sha=geometry_pin))
         design=apply_length_multipliers(design,rows)
     sources=profile.get('first_passport_sources',{}).get('sources',{})
     if profile.get('first_passport_sources') is not None:
