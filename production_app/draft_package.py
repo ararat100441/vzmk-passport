@@ -23,7 +23,6 @@ from . import model, office
 from .storage import Stop, safe, local_root, pins, verify_pins, save, sha
 from .shared_uzk import find_shared_uzk, manual_control_input, planned_control
 from .catalog_assignments import current_assignments
-from .automatic_acts import find_approved_geometry
 from .highlighted_reference import (
     supports_vik_first, supports_uzk_first, _set_sdt, _replace_vik_names,
     _replace_uzk_heading, _copy_uzk_rows, _save_preserving_parts, _plain,
@@ -239,15 +238,16 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
     missing=[r['mark'] for r in rows if r['akz'] is None]
     if missing:notes.append('Без подтверждённого назначения АКЗ: '+', '.join(missing)+'. В приложения АКЗ эти марки не включены; №0 не присвоен.')
     geometry=None
+    geometry_pin=None
     design=[]
     if any(row['uzk_quantity'] for row in rows):
-        from .automatic_acts import (requires_geometry_catalog,current_geometry_inputs,
+        from .automatic_acts import (current_geometry_source,current_geometry_inputs,
                                      calculate_current_geometry,apply_length_multipliers)
         registry_geometry,manual_geometry=current_geometry_inputs(rows,planned)
-        if requires_geometry_catalog(registry_geometry):
-            geometry=find_approved_geometry(cfg,require=True)
+        geometry=current_geometry_source(cfg,registry_geometry,manual_geometry)
+        geometry_pin=(cfg.get('profiles_workbook_sha256') or sha(geometry)) if geometry else None
         design=calculate_current_geometry(v,registry_geometry,manual_geometry,geometry,
-                  expected_sha=(cfg.get('profiles_workbook_sha256') or sha(geometry)) if geometry else None)
+                                          expected_sha=geometry_pin)
         design=apply_length_multipliers(design,rows)
     sources=profile.get('first_passport_sources',{}).get('sources',{})
     if profile.get('first_passport_sources') is not None:
@@ -258,6 +258,8 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
                  *[t['path'] for t in profile['templates'].values()],*[s['path'] for s in sources.values()]])
     if inputs[str(registry)]!=reg.digest or inputs[str(v.path)]!=v.digest:
         raise Stop('Источник изменился во время подготовки черновика.')
+    if geometry and inputs[str(geometry)]!=geometry_pin:
+        raise Stop('УЗК: справочник геометрии изменился после выбора.')
     for ref in [*profile['templates'].values(),*sources.values(),
                 {'path':profile['catalog'],'sha256':profile['catalog_sha256']}]:
         if inputs[str(safe(ref['path']))]!=ref['sha256']:

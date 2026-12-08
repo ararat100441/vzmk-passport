@@ -29,7 +29,7 @@ class GeometrySelection:
         return list(dict.fromkeys(p['standard'] for _,p in self.known.get(self.key(profile),[])
                                   if p['standard'] and profile_family_matches(profile,p['family'])))
 
-    def resolve(self,mark,profile,*,saved_standard=''):
+    def resolve(self,mark,profile,*,saved_standard='',allow_default=True):
         if not str(profile or '').strip():return ''  # no invented profile
         key=self.key(profile);options=self.options(profile)
         if not options:raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
@@ -44,7 +44,7 @@ class GeometrySelection:
         if chosen and chosen not in options:
             raise Stop('Изменился источник Профили.xlsx: сохранённый ГОСТ «'+chosen+
                        '» для профиля '+profile+' (марка '+mark+') больше недопустим. Проверьте источник и явно выберите ГОСТ заново.')
-        return chosen or options[0]
+        return chosen or (options[0] if allow_default or len(options)==1 else '')
 
     def choose(self,mark,profile,standard,*,individual):
         key=self.key(profile)

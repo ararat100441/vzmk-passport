@@ -15,8 +15,10 @@ from collections import defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 import re
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 from profiles_stage4.model import (
     normalize_profile,calculate_uzk,ProfileError,
@@ -127,14 +129,25 @@ def find_approved_geometry(cfg,*,require=False):
 
 
 def has_manual_geometry(row):
-    return any(str(row.get(key) or '').strip()
+    return any(row.get(key) is not None and str(row[key]).strip()
                for key in ('uzk_length_mm','uzk_thickness_mm'))
 
 
+def manual_geometry_issue(row, cause, *, fields='L и S'):
+    profile = str(row.get('profile') or '').strip() or 'не указан'
+    standard = str(row.get('standard') or '').strip() or 'не выбран'
+    return Stop(f"УЗК: марка {row['mark']}, профиль {profile}, ГОСТ / НД {standard}. {cause} "
+                'Проверьте профиль и ГОСТ в «Фактических результатах» или укажите '
+                'подтверждённые L и S вручную.',
+                diagnostic_code='GEOMETRY', mark=row['mark'], profile=profile,
+                standard=standard, geometry_fields=fields)
+
+
 def _manual_dimension(row,key,label):
-    raw=str(row.get(key) or '').strip()
+    value=row.get(key)
+    raw='' if value is None else str(value).strip()
     if not raw:
-        raise Stop('УЗК: для марки '+row['mark']+' отсутствует '+label+' (мм).')
+        raise manual_geometry_issue(row,f'Для ручных размеров отсутствует {label} (мм).',fields=label)
     if not re.fullmatch(r'\+?\d+(?:[.,]\d+)?',raw):
         raise Stop('УЗК: для марки '+row['mark']+' введите положительное число '+label+' в мм.')
     return _decimal(raw.replace(',','.'),label+' марки '+row['mark'])
@@ -148,6 +161,18 @@ def manual_dimensions(row):
 def requires_geometry_catalog(rows):
     return any(row.get('uzk_quantity',0) not in (0,'0') and not has_manual_geometry(row)
                for row in rows)
+
+
+def current_geometry_source(cfg, registry, manual):
+    if not requires_geometry_catalog(registry) and not requires_geometry_catalog(manual):
+        return None
+    try:
+        return find_approved_geometry(cfg,require=True)
+    except (Stop,OSError) as exc:
+        affected=next((row for row in manual if requires_geometry_catalog([row])),None)
+        if affected is None:
+            raise
+        raise manual_geometry_issue(affected,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
 
 
 def length_multiplier(row):
@@ -176,12 +201,13 @@ def current_geometry_inputs(rows,plan):
 
 
 def calculate_current_geometry(vom,registry,manual,geometry,**kwargs):
-    for row in manual:
-        if row['uzk_quantity']:manual_dimensions(row)
     ordered=defaultdict(list)
-    for origin,rows,path,options in (('REGISTRY',registry,geometry,kwargs),('MANUAL',manual,None,{})):
+    for origin,rows in (('REGISTRY',registry),('MANUAL',manual)):
         if any(row['uzk_quantity'] for row in rows):
-            for part in calculate_design_characteristics(vom,{'marks':rows},path,**options):
+            auto=requires_geometry_catalog(rows)
+            for part in calculate_design_characteristics(
+                    vom,{'marks':rows},geometry if auto else None,
+                    manual_auto=origin=='MANUAL',**(kwargs if auto else {})):
                 ordered[part['mark']].append({**part,'control_source':origin,'control_quantity':part['quantity']})
     return [part for mark in dict.fromkeys(str(r[0]).strip() for r in vom.rows) for part in ordered[mark]]
 
@@ -204,7 +230,7 @@ def apply_length_multipliers(parts,rows,*,preserve_marks=()):
 
 
 def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=None,
-                                     approved_rows=None):
+                                     approved_rows=None,manual_auto=False):
     """For every actually selected UZK mark: rows of independent S/L.
 
     No summation between marks. Repeated VOM rows of SAME mark are already
@@ -212,11 +238,20 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
     The Stage4 rule calculates per-item joined portions by equal thickness,
     and this module multiplies each per-item length by the inspected count.
     """
-    path=safe(profile_workbook) if profile_workbook else None
-    before=sha(path) if path else None
-    if expected_sha and before!=expected_sha:
-        raise Stop('УЗК: справочник геометрии изменился после выбора.')
-    known=approved_rows if approved_rows is not None else _approved_rows(path) if path else {}
+    def source_issue(exc):
+        row=next(item for item in facts.get('marks',[]) if requires_geometry_catalog([item]))
+        return manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc))
+
+    try:
+        path=safe(profile_workbook) if profile_workbook else None
+        before=sha(path) if path else None
+        if expected_sha and before!=expected_sha:
+            raise Stop('УЗК: справочник геометрии изменился после выбора.')
+        known=approved_rows if approved_rows is not None else _approved_rows(path) if path else {}
+    except (Stop,OSError,BadZipFile,InvalidFileException) as exc:
+        if not manual_auto:
+            raise
+        raise source_issue(exc) from exc
     mark_facts={}
     for item in facts.get('marks',[]):
         mark=str(item.get('mark') or '').strip()
@@ -246,53 +281,12 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 'geometry_reference':{'source':'MANUAL'},
             })
             continue
-        if path is None:
-            raise Stop('УЗК: для марки '+mark+' укажите L и S вручную или выберите профиль из Профили.xlsx.')
-        if not isinstance(assigned,str) or not assigned.strip():
-            raise Stop('УЗК: у выбранной марки '+mark+
-                       ' не указан профиль в справочнике проекта.')
-        profile_key=normalize_profile(assigned)
-        candidates=[(line,p) for line,p in known.get(profile_key,[])
-                    if profile_family_matches(assigned,p['family'])]
-        # Stage4 accepted channel alias: [16П => 16П, but ONLY when its
-        # profile is the unique unambiguous channel identity.
-        if not candidates and profile_key.startswith('['):
-            alt=known.get(profile_key[1:],[])
-            if alt and all(p['family']=='Швеллер' for _,p in alt):
-                candidates=alt
-        standard=str(item.get('standard') or '').strip()
-        if standard:
-            candidates=[(line,p) for line,p in candidates if p['standard']==standard]
-            # Standard order remains a UI default. A repeated row is safe to
-            # collapse only if every dimension, family and rule is equivalent.
-            if len(candidates)>1:
-                lines=', '.join(str(line) for line,_ in candidates)
-                try:identities={_geometry_identity(p) for _,p in candidates}
-                except (ValueError,ArithmeticError,TypeError) as exc:
-                    raise Stop('УЗК: неверная геометрия в Профили.xlsx, строки '+lines+'.') from exc
-                if len(identities)!=1:
-                    raise Stop('УЗК: неоднозначная геометрия марки '+mark+
-                               ', профиль '+assigned+', ГОСТ «'+standard+'». '
-                               'Профили.xlsx, строки '+lines+
-                               ': отличаются размеры, тип или правило расчёта. '
-                               'Требуется однозначный утверждённый источник.')
-                candidates=candidates[:1]
-        if len(candidates)!=1:
-            if len(candidates)>1 and not standard:
-                raise Stop('Для марки '+mark+' выберите ГОСТ в столбце ГОСТ / НД.')
-            raise Stop('УЗК: для марки '+mark+' профиль '+assigned+
-                       ' не имеет единственной подтверждённой геометрии. '
-                       'Найдено вариантов: '+str(len(candidates))+'.')
-        line,profile=candidates[0]
-        if not str(profile['standard'] or '').strip():
-            raise Stop('УЗК: не определён применимый ГОСТ / НД для марки '+mark+'.')
         try:
-            calculated=calculate_uzk({'status':'FOUND','profile':profile})
-        except ProfileError as exc:
-            raise Stop('УЗК: неверная геометрия '+assigned+
-                       ' в Профили.xlsx, строка '+str(line)+': '+str(exc)) from exc
-        if calculated['status']!='CALCULATED':
-            raise Stop('УЗК: у '+assigned+' отсутствует принятое правило.')
+            line,profile,calculated=_approved_geometry(mark,assigned,item.get('standard'),path,known)
+        except Stop as exc:
+            if not manual_auto:
+                raise
+            raise manual_geometry_issue(item,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
         for part in calculated['rows']:
             s=_decimal(part['S'],'S профиля '+assigned)
             l=_decimal(_decimal(part['L'],'L профиля '+assigned)*quantity,'L профиля '+assigned)
@@ -313,8 +307,58 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 },
             })
     if path and sha(path)!=before:
-        raise Stop('УЗК: Профили.xlsx изменился во время расчёта.')
+        issue=Stop('УЗК: Профили.xlsx изменился во время расчёта.')
+        raise source_issue(issue) if manual_auto else issue
     return output
+
+
+def _approved_geometry(mark, assigned, standard, path, known):
+    if path is None:
+        raise Stop('УЗК: для марки '+mark+' укажите L и S вручную или выберите профиль из Профили.xlsx.')
+    if not isinstance(assigned,str) or not assigned.strip():
+        raise Stop('УЗК: у выбранной марки '+mark+' не указан профиль в справочнике проекта.')
+    profile_key=normalize_profile(assigned)
+    candidates=[(line,p) for line,p in known.get(profile_key,[])
+                if profile_family_matches(assigned,p['family'])]
+    # Stage4 accepted channel alias: [16П => 16П, but ONLY when its
+    # profile is the unique unambiguous channel identity.
+    if not candidates and profile_key.startswith('['):
+        alt=known.get(profile_key[1:],[])
+        if alt and all(p['family']=='Швеллер' for _,p in alt):
+            candidates=alt
+    standard=str(standard or '').strip()
+    if standard:
+        candidates=[(line,p) for line,p in candidates if p['standard']==standard]
+        # Repeated rows may collapse only when all dimensions, family and rule agree.
+        if len(candidates)>1:
+            lines=', '.join(str(line) for line,_ in candidates)
+            try:identities={_geometry_identity(p) for _,p in candidates}
+            except (ValueError,ArithmeticError,TypeError) as exc:
+                raise Stop('УЗК: неверная геометрия в Профили.xlsx, строки '+lines+'.') from exc
+            if len(identities)!=1:
+                raise Stop('УЗК: неоднозначная геометрия марки '+mark+
+                           ', профиль '+assigned+', ГОСТ «'+standard+'». '
+                           'Профили.xlsx, строки '+lines+
+                           ': отличаются размеры, тип или правило расчёта. '
+                           'Требуется однозначный утверждённый источник.')
+            candidates=candidates[:1]
+    if len(candidates)!=1:
+        if len(candidates)>1 and not standard:
+            raise Stop('Для марки '+mark+' выберите ГОСТ в столбце ГОСТ / НД.')
+        raise Stop('УЗК: для марки '+mark+' профиль '+assigned+
+                   ' не имеет единственной подтверждённой геометрии. '
+                   'Найдено вариантов: '+str(len(candidates))+'.')
+    line,profile=candidates[0]
+    if not str(profile['standard'] or '').strip():
+        raise Stop('УЗК: не определён применимый ГОСТ / НД для марки '+mark+'.')
+    try:
+        calculated=calculate_uzk({'status':'FOUND','profile':profile})
+    except ProfileError as exc:
+        raise Stop('УЗК: неверная геометрия '+assigned+
+                   ' в Профили.xlsx, строка '+str(line)+': '+str(exc)) from exc
+    if calculated['status']!='CALCULATED':
+        raise Stop('УЗК: у '+assigned+' отсутствует принятое правило.')
+    return line,profile,calculated
 
 
 def profile_standards(path,assigned):

@@ -1244,8 +1244,10 @@ class App:
                     'назначений АКЗ. Выберите действующие виды для марок.')
         from .automatic_acts import (calculate_current_geometry,find_approved_geometry,current_geometry_inputs,
                                      apply_length_multipliers,length_multiplier,has_manual_geometry,
-                                     manual_dimensions,requires_geometry_catalog)
+                                     manual_dimensions,manual_geometry_issue,requires_geometry_catalog)
         from .geometry_selection import GeometrySelection
+        from zipfile import BadZipFile
+        from openpyxl.utils.exceptions import InvalidFileException
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
             choice=uzk_plan[row['mark']]
@@ -1256,27 +1258,35 @@ class App:
         def geometry_row(row):
             return {**row,'uzk_quantity':current_design_quantity(row,uzk_plan[row['mark']])}
 
-        def registry_geometry(row):
-            return current_geometry_inputs([row],uzk_plan)[0][0]
+        def geometry_profile_input(row):
+            registry,manual=current_geometry_inputs([row],uzk_plan)
+            if requires_geometry_catalog(registry):
+                return registry[0],True
+            if requires_geometry_catalog(manual):
+                return manual[0],False
+            return None,False
 
         selection=None
         tried_selection=False
+        selection_error=None
 
         def geometry_selection():
-            nonlocal selection,tried_selection
+            nonlocal selection,tried_selection,selection_error
             if not tried_selection:
                 tried_selection=True
                 try:
-                    geometry=find_approved_geometry(self.cfg,require=False)
+                    geometry=find_approved_geometry(self.cfg,require=True)
                     if geometry:selection=GeometrySelection(geometry,self.cfg,self.project.get())
-                except Stop as exc:self.write(str(exc))
+                except (Stop,OSError,BadZipFile,InvalidFileException) as exc:
+                    selection_error=exc
+                    self.write(str(exc))
             return selection
         standard_status=ttk.Label(d,wraplength=1080,justify='left')
         standard_status.pack(fill='x',padx=12,pady=5)
         standard_text=''
         def standard_options(item):
-            row=registry_geometry(row_facts(item))
-            if not row['uzk_quantity'] or has_manual_geometry(row):
+            row,_=geometry_profile_input(row_facts(item))
+            if row is None:
                 return None
             available=geometry_selection()
             return available.options(row['profile']) if available else []
@@ -1289,21 +1299,27 @@ class App:
                 try:
                     entered=row_facts(item)
                     positive=positive or bool(geometry_row(entered)['uzk_quantity'])
-                    row=registry_geometry(entered)
-                    if not row['uzk_quantity']:continue
-                    if has_manual_geometry(row):continue
+                    row,registry=geometry_profile_input(entered)
+                    if row is None:continue
                     available=geometry_selection()
-                    vals[4]=available.resolve(row['mark'],row['profile'],saved_standard=row['standard']) if available else ''
+                    if available:
+                        try:
+                            vals[4]=available.resolve(row['mark'],row['profile'],
+                                                      saved_standard=row['standard'],allow_default=registry)
+                        except Stop as exc:
+                            if registry:
+                                raise
+                            raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
                 except Stop as exc:errors.append(str(exc))
                 grid.item(item,values=vals)
-            text=('ГОСТ по умолчанию — первый допустимый в порядке строк Профили.xlsx. '
-                  'Проверьте соответствие проекту. Если подбор недоступен, введите L и S вручную '
+            text=('Проверьте ГОСТ / НД по проекту. Для реестрового УЗК сохраняется штатный выбор по умолчанию. '
+                  'При нескольких вариантах для ручного УЗК выберите ГОСТ. Если подбор недоступен, введите L и S вручную '
                   'двойным щелчком по соответствующим ячейкам марки. Очистите обе ячейки для автоподбора.')
             if not positive:
                 text=('Новый УЗК не назначен.' if self.adding_marks()
                       else 'План УЗК — 0. ГОСТ / НД для расчёта УЗК не требуется.')
             if any(row.get('manual_limit') for row in uzk_plan.values()):
-                text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. Для ручного контроля укажите L и S. Если по марке есть оба вида контроля, реестровая геометрия берётся из Профили.xlsx.'
+                text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. При пустых L и S геометрия берётся из Профили.xlsx.'
             if positive and self.adding_marks():
                 text+='\nПри корректировке L и S в таблице относятся к добавляемому контролю.'
             if errors:text+='\n'+'\n'.join(errors)
@@ -1346,7 +1362,11 @@ class App:
                 current=[row_facts(item) for item in grid.selection()]
                 picked={row['mark'] for row in current}
                 registry,manual=current_geometry_inputs(current,uzk_plan)
-                auto=geometry_selection() if requires_geometry_catalog(registry) else None
+                auto=geometry_selection() if (requires_geometry_catalog(registry)
+                                              or requires_geometry_catalog(manual)) else None
+                if selection_error and not auto and requires_geometry_catalog(manual):
+                    row=next(r for r in manual if requires_geometry_catalog([r]))
+                    raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(selection_error))
                 parts=calculate_current_geometry(
                     replace(v,rows=tuple(r for r in v.rows if r[0] in picked)),registry,manual,
                     auto.path if auto else None,expected_sha=auto.pin if auto else None,
@@ -1359,7 +1379,7 @@ class App:
         def can_edit(item,col):
             choice=uzk_plan[grid.set(item,'mark')]
             if col==3:return bool(choice.get('manual_limit'))
-            if col==4:return bool(registry_geometry(row_facts(item))['uzk_quantity'])
+            if col==4:return geometry_profile_input(row_facts(item))[0] is not None
             if col in (5,6):return bool(geometry_row(row_facts(item))['uzk_quantity'])
             if col==7:return bool(row_facts(item)['uzk_quantity'])
             return not choice.get('amendment_original')
@@ -1386,12 +1406,10 @@ class App:
                 visible=[row_facts(item) for item in grid.get_children()]
                 current,manual=current_geometry_inputs(visible,uzk_plan)
                 for row in visible:row['uzk_length_multiplier']=length_multiplier(row)
-                for row in current:
+                for row in [*current,*manual]:
                     if row['uzk_quantity'] and has_manual_geometry(row):
                         manual_dimensions(row)
-                for row in manual:
-                    if row['uzk_quantity']:manual_dimensions(row)
-                if selection and requires_geometry_catalog(current):
+                if selection and (requires_geometry_catalog(current) or requires_geometry_catalog(manual)):
                     selection.verify_source()
                     errors=update_standards()
                     if errors:

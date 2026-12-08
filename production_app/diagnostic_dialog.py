@@ -14,6 +14,7 @@ DETAIL_NAMES = {
     'file': 'Файл', 'path': 'Путь', 'folder': 'Папка', 'registry': 'Реестр',
     'catalog': 'Справочник', 'uzk': 'Общий УЗК', 'sheet': 'Лист',
     'cell': 'Ячейка', 'row': 'Строка', 'column': 'Столбец', 'mark': 'Марка',
+    'profile': 'Профиль', 'standard': 'ГОСТ / НД', 'geometry_fields': 'Размеры к проверке',
     'expected': 'Ожидалось', 'actual': 'Получено', 'phase': 'Фаза',
     'journal': 'Журнал операции', 'job': 'Журнал задачи',
     'office_supervisor': 'Журнал Office', 'version': 'Версия',

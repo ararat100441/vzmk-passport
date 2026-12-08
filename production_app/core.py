@@ -211,9 +211,9 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
     wants_design=('UZK_DESIGN' in (tokens|controls) or 'UZK_NATIVE_ROW' in tokens or
                   cfg.get('auto_uzk_characteristics') is True or
                   historical_uzk)
-    from .automatic_acts import (find_approved_geometry,calculate_design_characteristics,calculate_current_geometry,
+    from .automatic_acts import (current_geometry_source,calculate_design_characteristics,calculate_current_geometry,
                                  current_geometry_inputs,apply_length_multipliers,has_manual_geometry,
-                                 length_multiplier,requires_geometry_catalog)
+                                 length_multiplier)
     geometry_facts=facts
     if amend:
         original_marks={x['mark']:x for x in old_facts['marks']}
@@ -244,8 +244,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
         registry_geometry,manual_geometry=(
             current_geometry_inputs(geometry_facts['marks'],expected) if shared_uzk is not None
             else (geometry_facts['marks'],[]))
-        if requires_geometry_catalog(registry_geometry):
-            profile_geometry_source=find_approved_geometry(cfg,require=True)
+        profile_geometry_source=current_geometry_source(cfg,registry_geometry,manual_geometry)
+        if profile_geometry_source:
             profile_geometry_sha=sha(profile_geometry_source)
         design_vom=geometry_vom if amend else v
         options={'expected_sha':cfg.get('profiles_workbook_sha256') or profile_geometry_sha} if profile_geometry_source else {}
