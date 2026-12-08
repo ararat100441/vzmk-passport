@@ -368,12 +368,15 @@ class App:
                             retain_registry=retained)[0]
 
     def synchronized_facts(self,*,ask_retention=False):
+        from zipfile import BadZipFile
+        from openpyxl.utils.exceptions import InvalidFileException
         from .shared_uzk import find_shared_uzk
         from .catalog_assignments import current_assignments
         from .shipment_sync import synchronize
-        from .geometry_selection import GeometrySelection
-        from .automatic_acts import (find_approved_geometry,has_manual_geometry,current_geometry_inputs,
-                                     manual_dimensions,length_multiplier,requires_geometry_catalog)
+        from .geometry_selection import GeometrySelection,geometry_choice_input
+        from .automatic_acts import (current_geometry_source,has_manual_geometry,current_geometry_inputs,
+                                     manual_dimensions,manual_geometry_issue,length_multiplier,
+                                     requires_geometry_catalog)
         v=model.visible_vom(self.vom.get())
         source=find_shared_uzk(self.cfg,require=True)
         plan=self.control_for_shipment(source,v,ask_retention=ask_retention)
@@ -384,17 +387,29 @@ class App:
         data=synchronize(saved,self.project.get(),self.number.get(),self.cfg.get('training',False),plan,assignments)
         registry,manual=current_geometry_inputs(data['marks'],plan)
         for row in data['marks']:length_multiplier(row)
-        for row in registry:
+        for row in [*registry,*manual]:
             if row['uzk_quantity'] and has_manual_geometry(row):
                 manual_dimensions(row)
-        for row in manual:
-            if row['uzk_quantity']:manual_dimensions(row)
-        if requires_geometry_catalog(registry):
-            geometry=find_approved_geometry(self.cfg,require=True)
-            selection=GeometrySelection(geometry,self.cfg,self.project.get())
-            for original,row in zip(data['marks'],registry):
-                if row['uzk_quantity'] and not has_manual_geometry(row):
-                    original['standard']=selection.resolve(row['mark'],row['profile'],saved_standard=row['standard'])
+        geometry=current_geometry_source(self.cfg,registry,manual)
+        if geometry:
+            try:
+                selection=GeometrySelection(geometry,self.cfg,self.project.get())
+            except (Stop,OSError,BadZipFile,InvalidFileException) as exc:
+                row=next((entry for entry in manual if requires_geometry_catalog([entry])),None)
+                if row is None:
+                    raise
+                raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+            for original,registered,entered in zip(data['marks'],registry,manual,strict=True):
+                row,uses_registry=geometry_choice_input(registered,entered)
+                if row is None:
+                    continue
+                try:
+                    original['standard']=selection.resolve(row['mark'],row['profile'],
+                        saved_standard=row['standard'],allow_default=uses_registry)
+                except Stop as exc:
+                    if uses_registry:
+                        raise
+                    raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
         self.cfg['uzk_registry']=str(source);self.cfg['use_shared_uzk']=True
         return data
 
@@ -1245,7 +1260,7 @@ class App:
         from .automatic_acts import (calculate_current_geometry,find_approved_geometry,current_geometry_inputs,
                                      apply_length_multipliers,length_multiplier,has_manual_geometry,
                                      manual_dimensions,manual_geometry_issue,requires_geometry_catalog)
-        from .geometry_selection import GeometrySelection
+        from .geometry_selection import GeometrySelection,geometry_choice_input
         from zipfile import BadZipFile
         from openpyxl.utils.exceptions import InvalidFileException
         def row_facts(item):
@@ -1260,11 +1275,7 @@ class App:
 
         def geometry_profile_input(row):
             registry,manual=current_geometry_inputs([row],uzk_plan)
-            if requires_geometry_catalog(registry):
-                return registry[0],True
-            if requires_geometry_catalog(manual):
-                return manual[0],False
-            return None,False
+            return geometry_choice_input(registry[0],manual[0])
 
         selection=None
         tried_selection=False

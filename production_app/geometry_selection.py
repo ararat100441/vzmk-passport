@@ -6,8 +6,18 @@ Automatic defaults are engineering suggestions, never proof of compliance.
 from copy import deepcopy
 from pathlib import Path
 from profiles_stage4.model import normalize_profile,profile_family_matches
-from .automatic_acts import _approved_rows
+from .automatic_acts import _approved_rows,requires_geometry_catalog
 from .storage import Stop,sha
+
+
+def geometry_choice_input(registry,manual):
+    """Choose the row needing profile geometry and preserve registry defaults."""
+    if requires_geometry_catalog([registry]):
+        return registry,True
+    if requires_geometry_catalog([manual]):
+        return manual,False
+    return None,False
+
 
 class GeometrySelection:
     def __init__(self,path,cfg,project):

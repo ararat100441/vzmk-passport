@@ -126,3 +126,26 @@ def test_manual_selection_does_not_guess_between_standards(profiles):
     assert selection.resolve('Б8-24', '40Б1', saved_standard=STANDARD, allow_default=False) == STANDARD
     assert selection.resolve('Б8-24', '40Б1') == STANDARD
     assert selection.resolve('М', '16П', allow_default=False) == 'ГОСТ 8240-97'
+
+
+@pytest.mark.parametrize('new', [True, False])
+def test_gui_shipment_facts_accept_automatic_manual_geometry(profiles, monkeypatch, new):
+    from production_app import gui, shared_uzk
+
+    vom = SimpleNamespace(rows=[('Б8-24', 'Балка', 1)])
+    plan = {'Б8-24': {'uzk_quantity': 0, 'manual_limit': 1}}
+    saved = {'marks': [{'mark': 'Б8-24', 'profile': '40Б1', 'standard': STANDARD,
+                        'uzk_manual_requested': 1, 'uzk_length_mm': '', 'uzk_thickness_mm': ''}]}
+    monkeypatch.setattr(gui.model, 'visible_vom', lambda _: vom)
+    monkeypatch.setattr(gui.model, 'profile', lambda *_: {})
+    monkeypatch.setattr(shared_uzk, 'find_shared_uzk', lambda *_args, **_kwargs: profiles.parent/'УЗК.xlsm')
+    app = SimpleNamespace(
+        cfg={'profiles_workbook': str(profiles), 'training': True},
+        project=SimpleNamespace(get=lambda: 'DEV'), number=SimpleNamespace(get=lambda: '2/2026'),
+        new=SimpleNamespace(get=lambda: new), vom=SimpleNamespace(get=lambda: 'DEV'),
+        project_facts=lambda _: saved, control_for_shipment=lambda *_args, **_kwargs: plan,
+    )
+    app.synchronized_facts = lambda **kwargs: gui.App.synchronized_facts(app, **kwargs)
+    row, = gui.App.shipment_facts(app)['marks']
+    assert row['standard'] == STANDARD and row['uzk_manual_requested'] == 1
+    assert not acts.has_manual_geometry(row)
