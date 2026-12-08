@@ -15,8 +15,10 @@ from collections import defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 import re
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
+from lxml.etree import XMLSyntaxError
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
@@ -32,6 +34,7 @@ PROFILE_HEADINGS=(
     'Источник','Дата получения','Статус','УЗК правило','Радиус R',
 )
 DIMENSIONS={'h':4,'b':5,'b2':6,'s':7,'t':8,'D':9,'r':10,'R':15}
+PROFILE_READ_ERRORS=(Stop,OSError,BadZipFile,InvalidFileException,ParseError,XMLSyntaxError,KeyError,ValueError)
 
 
 def _decimal(value,what):
@@ -115,7 +118,10 @@ def find_approved_geometry(cfg,*,require=False):
             raise Stop('УЗК: отсутствует утверждённый справочник геометрии '
                        '«Профили.xlsx» в рабочих Справочниках или во '
                        'внутреннем комплекте программы. '
-                       'Справочник марок не содержит размеров профиля.')
+                       'Справочник марок не содержит размеров профиля.',
+                       geometry_source_missing=True,
+                       file=str(candidates[0]) if len(candidates)==1 else None,
+                       geometry_paths='; '.join(map(str,candidates)) if len(candidates)>1 else None)
         return None
     hashes={sha(p) for p in found}
     if len(hashes)!=1:
@@ -141,6 +147,28 @@ def manual_geometry_issue(row, cause, *, fields='L и S'):
                 'подтверждённые L и S вручную.',
                 diagnostic_code='GEOMETRY', mark=row['mark'], profile=profile,
                 standard=standard, geometry_fields=fields)
+
+
+def geometry_workbook_issue(row,path,error):
+    location=getattr(error,'diagnostic_details',{})
+    path=location.get('file') or getattr(error,'filename',None) or path
+    if isinstance(error,FileNotFoundError) or location.get('geometry_source_missing'):
+        reason='По проверенному пути отсутствует утверждённый справочник «Профили.xlsx».'
+    elif isinstance(error,PermissionError) or getattr(error,'winerror',None) in (5,32,33):
+        reason='Нет доступа для чтения справочника «Профили.xlsx».'
+    elif isinstance(error,(BadZipFile,InvalidFileException,ParseError,XMLSyntaxError,KeyError,ValueError)):
+        reason='Справочник «Профили.xlsx» повреждён или имеет нечитаемый формат XLSX.'
+    elif isinstance(error,OSError):
+        reason='Windows не смогла прочитать справочник «Профили.xlsx».'
+    else:
+        reason=str(error)
+    return Stop(f"УЗК: для марки {row['mark']} расчёт L и S остановлен. {reason}",
+                diagnostic_code='GEOMETRY', mark=row['mark'],
+                profile=str(row.get('profile') or '').strip() or None,
+                standard=str(row.get('standard') or '').strip() or None,
+                geometry_fields='L и S', file=str(path) if path else None,
+                geometry_paths=location.get('geometry_paths'),
+                technical_error=f'{type(error).__name__}: {error}')
 
 
 def _manual_dimension(row,key,label):
@@ -172,7 +200,7 @@ def current_geometry_source(cfg, registry, manual):
         affected=next((row for row in manual if requires_geometry_catalog([row])),None)
         if affected is None:
             raise
-        raise manual_geometry_issue(affected,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+        raise geometry_workbook_issue(affected,cfg.get('profiles_workbook'),exc) from exc
 
 
 def length_multiplier(row):

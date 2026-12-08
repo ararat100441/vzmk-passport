@@ -15,6 +15,7 @@ DETAIL_NAMES = {
     'catalog': 'Справочник', 'uzk': 'Общий УЗК', 'sheet': 'Лист',
     'cell': 'Ячейка', 'row': 'Строка', 'column': 'Столбец', 'mark': 'Марка',
     'profile': 'Профиль', 'standard': 'ГОСТ / НД', 'geometry_fields': 'Размеры к проверке',
+    'geometry_paths': 'Проверенные пути', 'technical_error': 'Техническая ошибка',
     'expected': 'Ожидалось', 'actual': 'Получено', 'phase': 'Фаза',
     'journal': 'Журнал операции', 'job': 'Журнал задачи',
     'office_supervisor': 'Журнал Office', 'version': 'Версия',

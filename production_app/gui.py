@@ -368,15 +368,12 @@ class App:
                             retain_registry=retained)[0]
 
     def synchronized_facts(self,*,ask_retention=False):
-        from zipfile import BadZipFile
-        from openpyxl.utils.exceptions import InvalidFileException
         from .shared_uzk import find_shared_uzk
         from .catalog_assignments import current_assignments
         from .shipment_sync import synchronize
         from .geometry_selection import GeometrySelection,geometry_choice_input
         from .automatic_acts import (current_geometry_source,has_manual_geometry,current_geometry_inputs,
-                                     manual_dimensions,manual_geometry_issue,length_multiplier,
-                                     requires_geometry_catalog)
+                                     manual_dimensions,length_multiplier,requires_geometry_catalog)
         v=model.visible_vom(self.vom.get())
         source=find_shared_uzk(self.cfg,require=True)
         plan=self.control_for_shipment(source,v,ask_retention=ask_retention)
@@ -392,13 +389,8 @@ class App:
                 manual_dimensions(row)
         geometry=current_geometry_source(self.cfg,registry,manual)
         if geometry:
-            try:
-                selection=GeometrySelection(geometry,self.cfg,self.project.get())
-            except (Stop,OSError,BadZipFile,InvalidFileException) as exc:
-                row=next((entry for entry in manual if requires_geometry_catalog([entry])),None)
-                if row is None:
-                    raise
-                raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+            affected=next((entry for entry in manual if requires_geometry_catalog([entry])),None)
+            selection=GeometrySelection(geometry,self.cfg,self.project.get(),affected=affected)
             selection.apply_manual_standards(manual)
             for original,registered,entered in zip(data['marks'],registry,manual,strict=True):
                 row,uses_registry=geometry_choice_input(registered,entered)
@@ -1255,10 +1247,9 @@ class App:
                     'назначений АКЗ. Выберите действующие виды для марок.')
         from .automatic_acts import (calculate_current_geometry,find_approved_geometry,current_geometry_inputs,
                                      apply_length_multipliers,length_multiplier,has_manual_geometry,
-                                     manual_dimensions,manual_geometry_issue,requires_geometry_catalog)
+                                     manual_dimensions,geometry_workbook_issue,requires_geometry_catalog,
+                                     PROFILE_READ_ERRORS)
         from .geometry_selection import GeometrySelection,geometry_choice_input
-        from zipfile import BadZipFile
-        from openpyxl.utils.exceptions import InvalidFileException
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
             choice=uzk_plan[row['mark']]
@@ -1276,15 +1267,16 @@ class App:
         selection=None
         tried_selection=False
         selection_error=None
+        geometry_path=None
 
         def geometry_selection():
-            nonlocal selection,tried_selection,selection_error
+            nonlocal selection,tried_selection,selection_error,geometry_path
             if not tried_selection:
                 tried_selection=True
                 try:
-                    geometry=find_approved_geometry(self.cfg,require=True)
-                    if geometry:selection=GeometrySelection(geometry,self.cfg,self.project.get())
-                except (Stop,OSError,BadZipFile,InvalidFileException) as exc:
+                    geometry_path=find_approved_geometry(self.cfg,require=True)
+                    if geometry_path:selection=GeometrySelection(geometry_path,self.cfg,self.project.get())
+                except PROFILE_READ_ERRORS as exc:
                     selection_error=exc
                     self.write(str(exc))
             return selection
@@ -1380,7 +1372,8 @@ class App:
                                               or requires_geometry_catalog(manual)) else None
                 if selection_error and not auto and requires_geometry_catalog(manual):
                     row=next(r for r in manual if requires_geometry_catalog([r]))
-                    raise manual_geometry_issue(row,'Невозможно рассчитать L и S (мм). '+str(selection_error))
+                    raise geometry_workbook_issue(row,geometry_path or self.cfg.get('profiles_workbook'),
+                                                  selection_error)
                 if auto:
                     auto.apply_manual_standards(manual)
                 parts=calculate_current_geometry(

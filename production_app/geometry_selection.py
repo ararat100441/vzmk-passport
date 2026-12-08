@@ -6,7 +6,8 @@ Automatic defaults are engineering suggestions, never proof of compliance.
 from copy import deepcopy
 from pathlib import Path
 from profiles_stage4.model import normalize_profile,profile_family_matches
-from .automatic_acts import _approved_rows,manual_geometry_issue,requires_geometry_catalog
+from .automatic_acts import (_approved_rows,geometry_workbook_issue,manual_geometry_issue,
+                             PROFILE_READ_ERRORS,requires_geometry_catalog)
 from .storage import Stop,sha
 
 
@@ -20,9 +21,15 @@ def geometry_choice_input(registry,manual):
 
 
 class GeometrySelection:
-    def __init__(self,path,cfg,project):
-        self.path=Path(path);self.pin=sha(self.path);self.known=_approved_rows(self.path)
-        if sha(self.path)!=self.pin:raise Stop('Изменился источник Профили.xlsx во время чтения.')
+    def __init__(self,path,cfg,project,*,affected=None):
+        self.path=Path(path)
+        try:
+            self.pin=sha(self.path);self.known=_approved_rows(self.path)
+            if sha(self.path)!=self.pin:raise Stop('Изменился источник Профили.xlsx во время чтения.')
+        except PROFILE_READ_ERRORS as exc:
+            if affected is None:
+                raise
+            raise geometry_workbook_issue(affected,self.path,exc) from exc
         self.cfg=deepcopy(cfg);self.project=project
         self.shared=self.cfg.setdefault('geometry_profile_choices',{}).setdefault(project,{})
         self.exceptions=self.cfg.setdefault('geometry_mark_exceptions',{}).setdefault(project,{})
@@ -101,9 +108,10 @@ class GeometrySelection:
 
 
 def manual_geometry_options(path,cfg,project,rows,*,expected_sha):
-    if not requires_geometry_catalog(rows):
+    affected=next((row for row in rows if requires_geometry_catalog([row])),None)
+    if affected is None:
         return {}
-    selection=GeometrySelection(path,cfg,project)
+    selection=GeometrySelection(path,cfg,project,affected=affected)
     if selection.pin!=expected_sha:
         raise Stop('УЗК: справочник геометрии изменился после выбора.',diagnostic_code='GEOMETRY_SOURCE')
     selection.apply_manual_standards(rows)

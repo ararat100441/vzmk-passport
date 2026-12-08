@@ -1022,6 +1022,12 @@ def diagnose(error, *, task=None, context=None):
     cause = raw.split("\nЖурнал:", 1)[0].strip()
     steps = list(family.steps)
     continuation = family.continue_when
+    if code == "GEOMETRY" and details.get("technical_error"):
+        steps = [
+            "Сверьте указанный путь к утверждённому «Профили.xlsx». Если файл занят вашим редактором, закройте его штатно.",
+            "При отсутствии файла, повреждении или отказе в доступе передайте диагностику владельцу справочника. Используйте только восстановленную утверждённую копию с подтверждённым доступом.",
+        ]
+        continuation = "Продолжайте после успешной проверки справочника. Не подставляйте размеры из непроверенного файла."
     if code == "CATALOG_COLUMNS":
         expected = details.get("expected") or details.get("expected_range")
         actual = details.get("actual") or details.get("actual_range")
