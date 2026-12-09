@@ -202,7 +202,11 @@ def set_calculated_akz_number(sheet, cell, value, location):
         places = max(0,-precise.as_tuple().exponent)
         if places>30:
             raise Stop(error)
-        cell.NumberFormat = '0.' + '0'*places if places else '0'
+        mask = '0' + decimal_separator + '0'*places if places else '0'
+        try:
+            cell.MergeArea.NumberFormatLocal = mask
+        except Exception as exc:
+            raise Stop(error) from exc
         cell.Value2 = encoded
         if not shows_expected():
             raise Stop(error)

@@ -46,6 +46,20 @@ class Cell:
                            else 'General')
         self.NumberFormatLocal=self.NumberFormat
 
+    @property
+    def MergeArea(self):
+        return self
+
+    @property
+    def NumberFormatLocal(self):
+        return self._number_format_local
+
+    @NumberFormatLocal.setter
+    def NumberFormatLocal(self, value):
+        self._number_format_local=value
+        if value.startswith('0'):
+            self.NumberFormat=value
+
     def AddComment(self,value):
         self.Comment=SimpleNamespace(Text=lambda:value)
 

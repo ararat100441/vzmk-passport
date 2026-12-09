@@ -39,7 +39,15 @@ class Ref:
         self.Comment=None
         self._number='dd.mm.yyyy'
         self.NumberFormat=self._number
-        self.NumberFormatLocal='ДД.ММ.ГГГГ'
+    @property
+    def MergeArea(self):
+        return self
+    @property
+    def NumberFormatLocal(self):
+        return self.NumberFormat.replace('.',',') if self.NumberFormat!=self._number else 'ДД.ММ.ГГГГ'
+    @NumberFormatLocal.setter
+    def NumberFormatLocal(self,value):
+        self.NumberFormat=value.replace(',','.')
     @property
     def Value2(self):
         return self.s.data.get(self.name)
