@@ -35,16 +35,18 @@ class TwoReference(TestCase):
         result=fill_first_akz(s,number='12/2026',akz_date='2026-11-04',climate=c)
         self.assertEqual(result['coats'],2)
         self.assertEqual(s.data['E4'],'12/2026-3 от ')
-        self.assertEqual((s.data['E27'],s.data['I27']),(157,153))
-        self.assertEqual((s.data['E28'],s.data['I28']),(134,267))
+        self.assertEqual((s.data['E27'],s.data['I27']),tuple(float(row['average']) for row in c['wet_averages']))
+        self.assertEqual((s.data['E28'],s.data['I28']),tuple(float(row['average']) for row in c['dry_averages']))
         self.assertNotIn('H28',result['updated_cells'])
         self.assertNotIn('J28',result['updated_cells'])
 
     def test_random_climate_helpers_are_current_values_in_copy(self):
         s=self.sheet();s.data['E19']='REFERENCE BATCH'
         for cell in ('L31','M31','L33','M33'):s.Range(cell).Formula='=E31+RANDBETWEEN(0.1,2)'
-        fill_first_akz(s,number='12/2026',akz_date='2026-11-04',climate=self.climate())
-        self.assertEqual([s.data[p] for p in ('L31','M31','L33','M33')],[21,21,50,50])
+        climate=self.climate()
+        fill_first_akz(s,number='12/2026',akz_date='2026-11-04',climate=climate)
+        self.assertEqual([s.data[p] for p in ('L31','M31','L33','M33')],
+                         [float(climate[key]) for key in ('surface','surface','humidity','humidity')])
         self.assertEqual(s.data['E19'],'REFERENCE BATCH')
         for cell,f in FORMULAS.items():
             if cell not in ('E27','I27'):self.assertEqual(s.Range(cell).Formula,f)

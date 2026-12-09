@@ -3,7 +3,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from random import Random
 
 from .facts import numeric
-from .measurement_ranges import DRAFT_SOURCE, FIELDS, magnus_dew_point
+from .measurement_ranges import DRAFT_SOURCE, FIELDS, interval_inputs,magnus_dew_point
 from .storage import Stop, digest
 
 def interval_fields(inputs):
@@ -17,13 +17,24 @@ def interval_fields(inputs):
     return fields
 
 
+def numeric_bounds(key,pair):
+    limits=FIELDS.get(key,FIELDS['thickness'])
+    low,high=[numeric(pair.get(edge) if isinstance(pair,dict) else None,key,*limits)
+              for edge in ('min','max')]
+    if low>high:
+        raise Stop('Начало диапазона превышает конец: '+key)
+    return low,high,{'min':format(low.normalize(),'f'),'max':format(high.normalize(),'f')}
+
+
+def sample_scope(project,number,variant):
+    # The VOM and shipment date may change without creating another choice.
+    return [project,number,str(variant)]
+
+
 def sample_interval(key, pair, previous, scope):
     if any(pair.get(edge) is None or not str(pair[edge]).strip() for edge in ('min', 'max')):
         return None
-    bounds = FIELDS.get(key, FIELDS['thickness'])
-    low, high = [numeric(pair[edge], key, *bounds) for edge in ('min', 'max')]
-    if low > high:
-        raise Stop('Начало диапазона превышает конец: ' + key)
+    low,high,bounds=numeric_bounds(key,pair)
     step = Decimal('0.1') if key in ('air', 'surface') else Decimal(1)
     first = int((low / step).to_integral_value(rounding=ROUND_CEILING))
     last = int((high / step).to_integral_value(rounding=ROUND_FLOOR))
@@ -32,7 +43,6 @@ def sample_interval(key, pair, previous, scope):
         # precision of its entered endpoints in that case.
         step = Decimal(1).scaleb(min(low.as_tuple().exponent, high.as_tuple().exponent))
         first, last = int(low / step), int(high / step)
-    bounds = {'min': format(low.normalize(), 'f'), 'max': format(high.normalize(), 'f')}
     if isinstance(previous, dict) and all(previous.get(k) == v for k, v in bounds.items()):
         try:
             old = numeric(previous.get('value'), key, low, high)
@@ -57,6 +67,28 @@ def preview_values(inputs, previous, scope, *, strict=False):
         if sample is not None:
             result[key] = sample
     return result
+
+
+def recorded_samples(climate):
+    """Read issued values without running the selection algorithm."""
+    if climate.get('calculation_samples'):
+        return climate['calculation_samples']
+    intervals=climate.get('measurement_intervals') or {}
+    fields=interval_fields(interval_inputs(intervals))
+    values={key:climate[key] for key in ('air','surface','humidity') if key in climate}
+    if 'wet_thickness' in climate:
+        values['wet']=climate['wet_thickness']
+    for row in climate.get('wet_averages',[]):
+        values[f"wet_{row['layer']}"]=row['average']
+    cumulative=Decimal(0)
+    for row in climate.get('dry_averages',[]):
+        current=Decimal(row['average'])
+        values[f"layer_{row['layer']}"]=format(current-cumulative,'f')
+        cumulative=current
+    if 'layer_1' not in values and 'thickness' in climate and len(intervals.get('layers',[]))==1:
+        values['layer_1']=climate['thickness']
+    return {key:{**numeric_bounds(key,fields[key])[2],'value':value}
+            for key,value in values.items() if key in fields}
 
 
 def draft_climate(samples, coats):

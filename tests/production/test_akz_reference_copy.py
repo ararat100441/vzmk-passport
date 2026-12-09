@@ -42,10 +42,13 @@ class ReferenceCopy(TestCase):
 
     def test_only_number_date_climate_and_thickness_values_change(self):
         s=self.sheet();s.data.update(E18='REFERENCE PAINT',E19='OLD BATCH',B43='OLD TEXT')
-        before=deepcopy(s.data);result=fill_first_akz(s,number='12/1/2026',akz_date='2026-11-04',climate=self.climate())
+        before=deepcopy(s.data);climate=self.climate()
+        result=fill_first_akz(s,number='12/1/2026',akz_date='2026-11-04',climate=climate)
         self.assertEqual(s.data['E4'],'12/1/2026 от ')
-        self.assertEqual([s.data[c+'27'] for c in ('E','H','J')],[157,153,85])
-        self.assertEqual([s.data[c+'28'] for c in ('E','H','J')],[134,267,340])
+        self.assertEqual([s.data[c+'27'] for c in ('E','H','J')],
+                         [float(row['average']) for row in climate['wet_averages']])
+        self.assertEqual([s.data[c+'28'] for c in ('E','H','J')],
+                         [float(row['average']) for row in climate['dry_averages']])
         for cell in set(before)-set(result['updated_cells']):self.assertEqual(s.data[cell],before[cell])
         self.assertTrue(result['unchanged_reference_fields_are_not_current_control'])
         for ref in s.refs.values():self.assertIsNone(ref.Interior.Pattern)
@@ -80,7 +83,7 @@ class ReferenceCopy(TestCase):
         s=self.sheet();before=deepcopy(s.data);c=self.climate()
         for key in ('wet_averages','wet_total'):c.pop(key)
         c['measurement_intervals'].pop('wet_layers')
-        with self.assertRaisesRegex(Stop,'мокрые измерения'):
+        with self.assertRaisesRegex(Stop,'мокрую толщину|мокрые измерения'):
             fill_first_akz(s,number='12/1/2026',akz_date='2026-11-04',climate=c)
         self.assertEqual(s.data,before)
 

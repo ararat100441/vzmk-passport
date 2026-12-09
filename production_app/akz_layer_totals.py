@@ -22,8 +22,8 @@ def _positive(raw, label):
     return value
 
 
-def calculate_wet_layers(intervals, coats):
-    """Return canonical intervals, coat midranges, cumulative arithmetic sum."""
+def wet_layer_intervals(intervals, coats):
+    """Validate and order the independently entered wet-coat ranges."""
     if type(coats) is not int or coats not in (2,3):
         raise Stop('Нужно 2 или 3 слоя АКЗ.')
     if not isinstance(intervals, list) or len(intervals)!=coats:
@@ -42,12 +42,17 @@ def calculate_wet_layers(intervals, coats):
         indexed[i]={'layer':i,'min':format(low,'f'),'max':format(high,'f')}
     if set(indexed)!=set(range(1,coats+1)):
         raise Stop('Не указаны мокрые измерения всех слоёв.')
-    canonical=[];averages=[];total=Decimal(0)
+    return [indexed[i] for i in range(1,coats+1)]
+
+
+def calculate_wet_layers(intervals, coats):
+    """Reproduce the midranges of legacy coating payloads."""
+    canonical=wet_layer_intervals(intervals,coats)
+    averages=[];total=Decimal(0)
     for i in range(1,coats+1):
-        row=indexed[i]
+        row=canonical[i-1]
         current=(Decimal(row['min'])+Decimal(row['max']))/2
         total+=current
-        canonical.append(row)
         averages.append({'layer':i,'average':format(current,'f'),
                          'cumulative':format(total,'f')})
     return canonical,averages,format(total,'f')
@@ -71,6 +76,9 @@ def verify_wet_layers(climate):
     """Reject changes to recorded wet values and their calculated totals."""
     if not isinstance(climate,dict):
         raise Stop('Повреждён набор измерений АКЗ.')
+    from .measurement_ranges import RANGE_SAMPLE_METHOD,verify_sampled_provenance
+    if climate.get('calculation_method')==RANGE_SAMPLE_METHOD:
+        return verify_sampled_provenance(climate)
     intervals=climate.get('measurement_intervals')
     if not isinstance(intervals,dict) or 'wet_layers' not in intervals:
         if 'wet_averages' in climate or 'wet_total' in climate:

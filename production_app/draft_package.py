@@ -74,18 +74,27 @@ def collect_marks(vom, planned, assigned, saved):
     return rows
 
 
-def draft_climates(saved, rows, scope=''):
-    from .draft_values import draft_climate, preview_values
+def draft_climates(saved, rows, scope='', *, project=None, number=None):
+    from .draft_values import draft_climate,preview_values,recorded_samples,sample_scope
     saved=saved or {}
+    retained={item['variant']:item for item in saved.get('akz_retained_climates',[])
+              if item.get('measurement_intervals')}
     climates={};notes=[]
     for variant in sorted({r['akz'] for r in rows if r['akz'] is not None}):
         key=str(variant)
         inputs=(saved.get('akz_drafts') or {}).get(key,{})
         previous=(saved.get('akz_preview') or {}).get(key,{})
-        samples=preview_values(inputs,previous,[scope,key],strict=True)
+        archived=retained.get(variant)
+        if archived:
+            samples=recorded_samples(archived)
+            coats=len(archived['measurement_intervals'].get('layers',[]))
+        else:
+            identity=sample_scope(project,number,variant) if project and number else [scope,key]
+            samples=preview_values(inputs,previous,identity,strict=True)
+            coats=inputs.get('coats')
         if samples:
             notes.append('АКЗ №'+key+': значения из диапазонов расчётные, только для черновика.')
-        if inputs.get('coats')==1:
+        if coats==1:
             current=draft_climate(samples,1)
             if current:climates[variant]=current
         else:
@@ -221,7 +230,8 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
     shared=find_shared_uzk(cfg);planned=planned_control(shared,project,v)
     assigned=current_assignments(profile['catalog'],profile['catalog_sha256'],planned)
     rows=collect_marks(v,planned,assigned,facts)
-    climates,notes=draft_climates(facts,rows,(facts or {}).get('facts_scope',[project,number,v.rows]))
+    climates,notes=draft_climates(facts,rows,(facts or {}).get('facts_scope',[project,number,v.rows]),
+                                 project=project,number=number)
     for item in rows:
         choice=cfg.get('geometry_choices',{}).get(project,{}).get(item['mark'])
         if choice:item['standard']=choice

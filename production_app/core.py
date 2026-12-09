@@ -165,6 +165,7 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
     retention=None
     facts.pop('retained_registry_uzk',None)
     if amend:
+        from .measurement_ranges import verify_retained_samples
         from .amendment import checked_shipment,added_rows
         from .catalog_ledger import shipment_quantities
         old_target,old_hashes,old_vom,old_facts,old_quantities,_,journal_pins=checked_shipment(
@@ -236,6 +237,9 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
         geometry_facts={'marks':[row for row in current_rows if row['mark'] in geometry_marks]}
     for row in facts['marks']:
         row['uzk_length_multiplier']=length_multiplier(row)
+    if amend:
+        verify_retained_samples(old_facts.get('climates',[]),facts.get('climates',[]),
+                                {row.get('akz') for row in facts['marks']})
     manual=any(has_manual_geometry(row) and row.get('uzk_quantity') not in (0,'0')
                for row in geometry_facts['marks'])
     if uzk_required and (wants_design or shared_uzk is not None or manual):

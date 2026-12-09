@@ -121,6 +121,8 @@ from .word_controls import fill_word_controls
 from .facts import validate_layer_ranges,validate_dry_averages,validate_layer_details
 from .real_forms import values_for_documents,validate_uzk_details,UZK_HEADERS,uzk_details_to_table
 from .automatic_acts import ordered_vik_names,joint_text
+from .akz_from_first import mark_calculated_akz
+from .measurement_ranges import RANGE_SAMPLE_METHOD
 
 ROLES={'appendix':'.xlsx','vik':'.docx','uzk':'.docx','quality':'.docx'}
 TOKEN=re.compile(r'\{\{[A-Z_0-9]+\}\}')
@@ -430,7 +432,7 @@ def _set_ru_excel_date_time(cell, serial, rendered, *, is_time, key):
                    '. Используйте отдельную согласованную XLSX-форму с '
                    'исходными форматами Excel; маски программой не заменяются.')
 
-def tokens_excel(sheet,values):
+def tokens_excel(sheet,values,*,calculated_akz=False):
     # Preserve number types in Excel when a cell contains a single numeric
     # placeholder, especially climate and coating-range bounds used by formulas.
     numeric_keys={'AIR','SURFACE','HUMIDITY','DEW','THICKNESS'}
@@ -440,6 +442,12 @@ def tokens_excel(sheet,values):
                          'TOTAL_MIN','TOTAL_MAX'))
     numeric_keys.add('WET_TOTAL')
     numeric_keys.update('AKZ_LAYER_'+str(n)+'_WET_AVG' for n in (1,2,3))
+    calculated_cells = []
+    calculated_keys = {'AIR','SURFACE','HUMIDITY','DEW','THICKNESS','WET_THICKNESS','WET_TOTAL'}
+    calculated_keys.update(f'LAYER_{n}_{field}' for n in (1,2,3)
+                           for field in ('DRY_AVG','WET_AVG','WET_TOTAL'))
+    if calculated_akz:
+        numeric_keys.add('WET_THICKNESS')
     date_keys={'AKZ_DATE'}|{'AKZ_LAYER_'+str(n)+'_APPLICATION_DATE' for n in (1,2,3)}
     time_keys={'AKZ_LAYER_'+str(n)+'_'+suffix for n in (1,2,3) for suffix in ('TIME_START','TIME_END')}
     used=sheet.UsedRange
@@ -450,6 +458,9 @@ def tokens_excel(sheet,values):
             v=cell.Value2
             if isinstance(v,str) and '{{' in v:
                 key=v[2:-2] if v.startswith('{{') and v.endswith('}}') else ''
+                if calculated_akz and any(token[2:-2] in calculated_keys and token[2:-2] in values
+                                          for token in TOKEN.findall(v)):
+                    calculated_cells.append(cell)
                 if key in date_keys and key in values:
                     raw=str(values[key]).strip()
                     try:
@@ -480,6 +491,8 @@ def tokens_excel(sheet,values):
                     continue
                 for key,value in values.items():v=v.replace('{{'+key+'}}',str(value))
                 cell.Value2=v
+    if calculated_cells:
+        mark_calculated_akz(sheet, calculated_cells)
 
 def akz_values(climate,facts=None):
     """One daily climate set shared by all three coating layers.
@@ -666,7 +679,9 @@ def render(profile,project,registry,row,vom,facts,folder,training=False):
                         selected=[r for r in vom.rows if by_mark[str(r[0])]['akz']==variant]
                         akz_rows(s,selected)
                     native_values=values|akz_values(climate,facts)|{'NUMBER':act_number(facts['number'],variant)}
-                    tokens_excel(s,native_values)
+                    calculated_akz = (bool(re.fullmatch(r'akz[0-3]', role)) and
+                                      climate.get('calculation_method') == RANGE_SAMPLE_METHOD)
+                    tokens_excel(s,native_values,calculated_akz=calculated_akz)
                     app.CalculateFull();b.Save()
                 finally:b.Close(SaveChanges=False)
             b=open_excel(app,target)

@@ -1,6 +1,7 @@
 """AKZ wet and dry per-coat GUI range logic; synthetic tests only."""
 import unittest
 from copy import deepcopy
+from decimal import Decimal
 
 from production_app.facts import validate_layer_ranges, validate_dry_averages
 from production_app.measurement_ranges import measurements_from_ranges, verify_midrange_provenance
@@ -43,33 +44,38 @@ class PerLayerWetDry(unittest.TestCase):
 
     def test_two_coats_support_independent_wet_and_dry_input(self):
         result=prepare_for_check(current_draft(2))['climates'][0]
-        self.assertEqual([x['average'] for x in result['dry_averages']],['134','267'])
-        self.assertEqual([x['average'] for x in result['wet_averages']],['157','153'])
-        self.assertEqual([x['cumulative'] for x in result['wet_averages']],['157','310'])
-        self.assertEqual((result['wet_total'],result['thickness']),('310','267'))
+        sample={key:Decimal(row['value']) for key,row in result['calculation_samples'].items()}
+        dry=[sample['layer_1'],sample['layer_1']+sample['layer_2']]
+        wet=[sample['wet_1'],sample['wet_2']]
+        self.assertEqual([Decimal(x['average']) for x in result['dry_averages']],dry)
+        self.assertEqual([Decimal(x['average']) for x in result['wet_averages']],wet)
+        self.assertEqual([Decimal(x['cumulative']) for x in result['wet_averages']],[wet[0],sum(wet)])
+        self.assertEqual((Decimal(result['wet_total']),Decimal(result['thickness'])),(sum(wet),dry[-1]))
         self.assertEqual(len(validate_layer_ranges(result['layers'])),2)
         self.assertEqual(len(validate_dry_averages(result['layers'],
                                                   result['dry_averages'])),2)
         self.assertTrue(verify_midrange_provenance(result))
         tokens=akz_values(result)
-        self.assertEqual((tokens['LAYER_2_DRY_AVG'],tokens['LAYER_2_WET_AVG'],
-                          tokens['LAYER_2_WET_TOTAL']),('267','153','310'))
+        self.assertEqual(tuple(Decimal(tokens[key]) for key in ('LAYER_2_DRY_AVG','LAYER_2_WET_AVG',
+                          'LAYER_2_WET_TOTAL')),(dry[-1],wet[1],sum(wet)))
 
     def test_three_coats_keep_cumulative_reference_dry_values(self):
         result=prepare_for_check(current_draft(3))['climates'][0]
-        self.assertEqual([x['average'] for x in result['dry_averages']],
-                         ['134','267','340'])
-        self.assertEqual([x['average'] for x in result['wet_averages']],
-                         ['157','153','85'])
-        self.assertEqual([x['cumulative'] for x in result['wet_averages']],
-                         ['157','310','395'])
-        self.assertEqual(result['thickness'],'340')
+        sample={key:Decimal(row['value']) for key,row in result['calculation_samples'].items()}
+        dry=[sample['layer_'+str(i)] for i in range(1,4)]
+        wet=[sample['wet_'+str(i)] for i in range(1,4)]
+        self.assertEqual([Decimal(x['average']) for x in result['dry_averages']],
+                         [sum(dry[:i]) for i in range(1,4)])
+        self.assertEqual([Decimal(x['average']) for x in result['wet_averages']],wet)
+        self.assertEqual([Decimal(x['cumulative']) for x in result['wet_averages']],
+                         [sum(wet[:i]) for i in range(1,4)])
+        self.assertEqual(Decimal(result['thickness']),sum(dry))
         self.assertTrue(verify_midrange_provenance(result))
         tokens=akz_values(result)
-        self.assertEqual(tokens['LAYER_3_DRY_AVG'],'340')
-        self.assertEqual(tokens['LAYER_3_WET_AVG'],'85')
-        self.assertEqual(tokens['LAYER_3_WET_TOTAL'],'395')
-        self.assertEqual(tokens['WET_TOTAL'],'395')
+        self.assertEqual(Decimal(tokens['LAYER_3_DRY_AVG']),sum(dry))
+        self.assertEqual(Decimal(tokens['LAYER_3_WET_AVG']),wet[-1])
+        self.assertEqual(Decimal(tokens['LAYER_3_WET_TOTAL']),sum(wet))
+        self.assertEqual(Decimal(tokens['WET_TOTAL']),sum(wet))
         # Current form-specific AKZ_LAYER_* evidence is not invented.
         self.assertNotIn('AKZ_LAYER_3_WET_AVG',tokens)
 

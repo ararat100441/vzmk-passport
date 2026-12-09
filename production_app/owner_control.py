@@ -20,6 +20,9 @@ def statement_for(facts):
         statement=statement.replace('плановый УЗК', 'весь УЗК по комплекту, включая дополнительный ручной УЗК,')
     if facts.get('retained_registry_uzk'):
         statement+='\n'+retention_statement(facts['retained_registry_uzk'])
+    from .measurement_ranges import RANGE_SAMPLE_METHOD
+    if any(climate.get('calculation_method')==RANGE_SAMPLE_METHOD for climate in facts.get('climates',())):
+        statement+='\nЗначения климата и толщин АКЗ рассчитаны по подтверждённым фактическим диапазонам.'
     return statement
 
 

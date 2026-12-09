@@ -1,4 +1,5 @@
 from pathlib import Path
+from decimal import Decimal
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -7,8 +8,8 @@ from production_app.simple_facts import prepare_for_check
 from production_app.measurement_ranges import verify_midrange_provenance
 
 def inputs(coats):
-    data={'coats':coats, 'air':{'min':'20','max':'26'},
-          'surface':{'min':'18','max':'20'}, 'humidity':{'min':'45','max':'60'},
+    data={'coats':coats, 'air':{'min':'24','max':'26'},
+          'surface':{'min':'18','max':'20'}, 'humidity':{'min':'35','max':'45'},
           'layer_intervals':[{'layer':i,'min':'80','max':'100'} for i in range(1,coats+1)]}
     if coats==1:
         data['wet']={'min':'120','max':'140'}
@@ -49,7 +50,7 @@ class FactsProjectTests(unittest.TestCase):
             self.assertEqual(samples,preview_values(data,samples,'another-seed'))
             self.assertTrue(Decimal('20')<=Decimal(samples['air']['value'])<=Decimal('26'))
             self.assertEqual(Decimal(samples['air']['value']).as_tuple().exponent,-1)
-            self.assertTrue(45<=int(samples['humidity']['value'])<=60)
+            self.assertTrue(int(data['humidity']['min'])<=int(samples['humidity']['value'])<=int(data['humidity']['max']))
             for i in range(1,coats+1):
                 self.assertTrue(80<=int(samples[f'layer_{i}']['value'])<=100)
                 self.assertTrue(120<=int(samples['wet' if coats==1 else f'wet_{i}']['value'])<=140)
@@ -80,8 +81,10 @@ class FactsProjectTests(unittest.TestCase):
                 current=prepare_for_check(data)
                 self.assertNotIn('akz_preview',current)
                 climate,=current['climates']
-                self.assertEqual(climate['air'],'23')
-                self.assertEqual(climate['thickness'],str(90*coats))
+                samples=climate['calculation_samples']
+                self.assertEqual(climate['air'],samples['air']['value'])
+                self.assertEqual(Decimal(climate['thickness']),
+                                 sum(Decimal(samples[f'layer_{i}']['value']) for i in range(1,coats+1)))
                 verify_midrange_provenance(climate)
                 for invalid in ({'min':'26','max':'20'}, {'min':'20','max':''},
                                 {'min':'20','max':'999'}, {'min':'wrong','max':'26'}):

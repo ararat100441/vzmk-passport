@@ -333,10 +333,24 @@ class App:
         if self.facts and current_scope in (None,scope):
             return {**self.facts,'facts_scope':scope}
         try:
-            return seed_facts(load_defaults(project,self.cfg.get('training',False)),scope)
+            seeded=seed_facts(load_defaults(project,self.cfg.get('training',False)),scope)
         except Stop as exc:
             self.write(str(exc))
-            return {'facts_scope':scope}
+            seeded={'facts_scope':scope}
+        if mode and not mode.get() and self.number.get() and self.cfg.get('use_shared_uzk'):
+            from .amendment import original_shipment
+            try:
+                _,_,_,issued,_=original_shipment(self.cfg,project,self.number.get())
+            except (Stop,OSError):
+                pass  # First and older manual passports may have no verified issue.
+            else:
+                retained=[row for row in issued.get('climates',[]) if row.get('measurement_intervals')]
+                if retained:
+                    seeded['akz_retained_climates']=retained
+                    # A local draft from another shipment must not override issued ranges.
+                    for row in retained:
+                        seeded.get('akz_drafts',{}).pop(str(row['variant']),None)
+        return seeded
 
     def adding_marks(self):
         return getattr(self,'add_marks_passport',None)==(self.project.get(),self.number.get()) and not self.new.get()
@@ -446,7 +460,8 @@ class App:
                     rows=[{k:v for k,v in row.items() if k not in (
                                'uzk_manual_requested','uzk_length_mm','uzk_thickness_mm')}
                           for row in facts['marks']]
-                    self.facts={'marks':rows,'akz_drafts':facts.get('akz_drafts',{})}
+                    self.facts={'marks':rows,'akz_drafts':facts.get('akz_drafts',{}),
+                                'akz_retained_climates':facts.get('climates',[])}
                 self.add_marks_passport=(self.project.get(),self.number.get())
                 self.amendment_rows=origins
             return open_shipment(self,original_rows=original.rows,original_digest=original.digest,
@@ -1038,7 +1053,7 @@ class App:
         # If the project has ONE approved AKZ form but marks are unassigned,
         # show its blank ranges as a convenience — do not assign AKZ to marks.
         from .akz_ui import climate_variants,display_variants,source_coats
-        from .draft_values import sample_interval
+        from .draft_values import recorded_samples,sample_interval,sample_scope
         from .measurement_ranges import magnus_dew_point,validate_temperature_order
         current_profile=active_profile
         variants=climate_variants(current_profile)
@@ -1051,6 +1066,8 @@ class App:
                     for n in range(4)}
         prev={int(entry['variant']):entry
               for entry in saved.get('climates',[])}
+        retained={entry['variant']:entry for entry in saved.get('akz_retained_climates',[])
+                  if entry.get('measurement_intervals')}
         akz_notice=ttk.Label(d,wraplength=1080,justify='left')
         akz_notice.pack(fill='x',padx=12,pady=5)
         for n in variants:
@@ -1068,17 +1085,27 @@ class App:
                                  (' — '+str(coats)+' слой(я)' if coats else
                                   ' — требуется рабочая форма'),
                                  padding=8)
-            old_interval=prev.get(n,{}).get('measurement_intervals',{})
+            locked=retained.get(n)
+            old_interval=(locked or prev.get(n,{})).get('measurement_intervals',{})
             # The user may return with only SOME ranges entered. Draft values
             # win over previously validated ranges, without needing a SAVE.
-            draft=(saved.get('akz_drafts') or {}).get(str(n),{})
+            draft={} if locked else (saved.get('akz_drafts') or {}).get(str(n),{})
             if draft and draft.get('coats')!=coats:
                 draft={key:value for key,value in draft.items() if key in ('air','surface','humidity')}
+            if locked:
+                previews[str(n)]=deepcopy(recorded_samples(locked))
+            elif prev.get(n,{}).get('calculation_samples'):
+                previews.setdefault(str(n),deepcopy(recorded_samples(prev[n])))
             samples=previews.setdefault(str(n),{})
 
-            def preview(key,pair,*,values=samples,variant=n):
+            def preview(key,pair,*,values=samples,variant=n,recorded=locked):
+                if recorded:
+                    if key not in values:
+                        raise Stop('В прежнем выпуске нет сохранённого значения этого параметра.')
+                    return values[key]['value']
                 raw={edge:var.get().strip() for edge,var in pair.items()}
-                sample=sample_interval(key,raw,values.get(key),[scope,str(variant)])
+                sample=sample_interval(key,raw,values.get(key),
+                                       sample_scope(self.project.get(),self.number.get(),variant))
                 if sample is None:
                     values.pop(key,None)
                     raise Stop('Заполните «От» и «До»: '+key)
@@ -1087,9 +1114,10 @@ class App:
             fields={}
             instructions=ttk.Label(
                 group,
-                text='Введите текущие измерения «От» и «До». '
-                     'Для точного значения укажите его в обоих полях. '
-                     'Расчётные значения черновика показаны ниже.',
+                text=('Сохранённые диапазоны и значения выпущенного паспорта.'
+                      if locked else 'Введите текущие измерения «От» и «До». '
+                      'Для точного значения укажите его в обоих полях. '
+                      'Ниже показаны расчётные значения по диапазонам.'),
                 wraplength=1060,
             )
             instructions.grid(row=0,column=0,columnspan=3,sticky='w',pady=4)
@@ -1127,7 +1155,7 @@ class App:
                 pair={}
                 for column,label in ((1,'min'),(2,'max')):
                     var=tk.StringVar(value=str(stored.get(label,'')))
-                    entry=ttk.Entry(group,textvariable=var,width=20)
+                    entry=ttk.Entry(group,textvariable=var,width=20,state='readonly' if locked else 'normal')
                     entry.grid(row=line,column=column,sticky='w',padx=4,pady=3)
                     # Replacing a saved value must not append to its old text.
                     entry.bind('<FocusIn>',lambda e:e.widget.after_idle(
@@ -1161,7 +1189,7 @@ class App:
                     target.configure(
                         text='По слоям: '+'; '.join(summary)+
                              '. Сумма мокрых: '+format(wet_total,'f')+
-                             ' мкм; сухая: '+format(dry_total,'f')+' мкм. Расчёт черновика.')
+                             ' мкм; сухая: '+format(dry_total,'f')+' мкм. Расчётные значения.')
                 except (Stop,ValueError,TypeError,KeyError) as exc:
                     target.configure(text='Заполните мокрую и сухую толщину '
                                           '«От/До» каждого слоя: '+str(exc))
@@ -1177,7 +1205,8 @@ class App:
                 wraplength=1010,justify='left')
             dew_status.grid(row=len(measurements)+3,column=0,
                             columnspan=3,sticky='w',pady=8)
-            def update_dew_display(*_, inputs=fields, target=dew_status,sample=preview):
+            def update_dew_display(*_, inputs=fields, target=dew_status,sample=preview,
+                                   variant=n,recorded=locked):
                 required=[inputs[k][edge].get().strip()
                           for k in ('air','surface','humidity')
                           for edge in ('min','max')]
@@ -1186,9 +1215,14 @@ class App:
                                      'после ввода воздуха и влажности.')
                     return
                 try:
+                    if not recorded:
+                        from .measurement_ranges import validate_range_safety
+                        validate_range_safety(variant,{key:{edge:var.get().strip() for edge,var in inputs[key].items()}
+                                                       for key in ('air','surface','humidity')})
                     climate={key:sample(key,inputs[key]) for key in ('air','surface','humidity')}
-                    climate['dew']=format(magnus_dew_point(climate['air'],climate['humidity']),'f')
-                    label=('Расчёт черновика. Воздух: '+climate['air']+' °C; поверхность: '+
+                    climate['dew']=(recorded['dew'] if recorded else
+                                    format(magnus_dew_point(climate['air'],climate['humidity']),'f'))
+                    label=('Расчётные значения. Воздух: '+climate['air']+' °C; поверхность: '+
                            climate['surface']+' °C; влажность: '+climate['humidity']+
                            ' %; точка росы: '+climate['dew']+' °C.')
                     try:validate_temperature_order(climate)
@@ -1470,8 +1504,10 @@ class App:
                     self.cfg.get('training',False),
                     visible,hidden_fields,climate_drafts,
                 )
-                draft['akz_preview']={key:preview_values(values,previews.get(key,{}),[scope,key])
-                                      for key,values in climate_drafts.items()}
+                draft['akz_preview']={
+                    key:deepcopy(recorded_samples(retained[int(key)])) if int(key) in retained
+                    else preview_values(values,previews.get(key,{}),sample_scope(self.project.get(),self.number.get(),key))
+                    for key,values in climate_drafts.items()}
                 self.facts=draft
                 if selection:self.cfg=selection.settings()
                 self.cfg['last_project']=self.project.get()

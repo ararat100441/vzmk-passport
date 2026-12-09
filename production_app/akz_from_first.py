@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import re
 from xml.etree import ElementTree as ET
 from .storage import Stop
+from .measurement_ranges import RANGE_SAMPLE_METHOD
 
 X='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 from .numbering import ACT_NUMBER as NUMBER, ACT_PATTERN, PASSPORT_NUMBER
@@ -168,6 +169,29 @@ def _check_formula(s,cell,formula):
                    ' (ожидается '+formula+')')
 
 
+RANGE_SAMPLE_FOOTER = 'АКЗ: климат и толщины — расчётные значения по диапазонам'
+RANGE_SAMPLE_NOTE = 'Расчётное значение по введённым диапазонам АКЗ.'
+
+
+def mark_calculated_akz(sheet, cells):
+    """Mark calculated values on the copied act in Excel and on the printed page."""
+    if not cells:
+        return
+    setup = sheet.PageSetup
+    existing_footer = str(setup.CenterFooter or '')
+    if RANGE_SAMPLE_FOOTER not in existing_footer:
+        separator = '\n' if existing_footer else ''
+        setup.CenterFooter = existing_footer + separator + '&14' + RANGE_SAMPLE_FOOTER
+    for cell in cells:
+        note = cell.Comment
+        if note is None:
+            cell.AddComment(RANGE_SAMPLE_NOTE)
+            continue
+        existing_note = note.Text()
+        if RANGE_SAMPLE_NOTE not in existing_note:
+            note.Text('\n' + RANGE_SAMPLE_NOTE, len(existing_note) + 1, False)
+
+
 def fill_first_akz(s,*,number,akz_date,climate):
     number=_number(number);day=_day(akz_date)
     if not isinstance(climate,dict) or climate.get('variant') not in range(4):
@@ -250,6 +274,9 @@ def fill_first_akz(s,*,number,akz_date,climate):
         s.Range('I27').NumberFormat=s.Range('E27').NumberFormat
     if 'E27' not in updates and s.Range('E27').Formula!=before_formula:
         raise Stop('АКЗ: затёрта формула расчёта мокрого слоя.')
+    if climate.get('calculation_method') == RANGE_SAMPLE_METHOD:
+        # L/M hold unprinted helper values on the two-coat layout.
+        mark_calculated_akz(s, [s.Range(position) for position in updates if position[0] in columns])
     return {'number':number,'date':day.isoformat(),
             'coats':coats,'updated_cells':sorted(['E4','H4',*updates]),
             'wet_film_formula_preserved':'E27' not in updates,

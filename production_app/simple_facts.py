@@ -10,7 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from .storage import Stop
-from .measurement_ranges import measurements_from_ranges
+from .measurement_ranges import interval_inputs, measurements_from_ranges,verify_midrange_provenance
 
 
 def save_screen_draft(previous, project, number, training, visible_marks,
@@ -68,6 +68,10 @@ def save_screen_draft(previous, project, number, training, visible_marks,
     draft['authorized']=False
     draft['forms_approved']=False
     draft.pop('documents_reviewed',None)
+    for climate in previous.get('climates',[]):
+        if climate.get('calculation_samples'):
+            draft.setdefault('akz_preview',{}).setdefault(str(climate['variant']),
+                                                           climate['calculation_samples'])
     draft['climates']=[]
     return draft
 
@@ -93,33 +97,39 @@ def prepare_for_check(saved):
                            'или пустое поле.')
             row['akz']=int(raw)
             variants.add(row['akz'])
-    data.pop('akz_preview',None)
+    from .draft_values import interval_fields,numeric_bounds,sample_scope
+
+    previews=data.pop('akz_preview',{})
+    prior={row['variant']:row for row in data.get('climates',[]) if 'calculation_samples' in row}
+    retained={row['variant']:row for row in data.pop('akz_retained_climates',[])
+              if row.get('measurement_intervals')}
     drafts=data.get('akz_drafts') or {}
     climates=[]
     for number in sorted(variants):
         inputs=drafts.get(str(number))
-        if not isinstance(inputs,dict):
+        archived=retained.get(number)
+        if not isinstance(inputs,dict) and not archived:
             raise Stop('Не введён климат АКЗ №'+str(number)+
                        '. Откройте «Фактические результаты».')
-        coats=inputs.get('coats')
-        if type(coats) is not int or coats not in (1,2,3):
-            raise Stop('Не определён утверждённый 1/2/3-слойный формат '
-                       'АКЗ №'+str(number)+'.')
-        measurements={
-            key:deepcopy(inputs.get(key))
-            for key in ('air','surface','humidity')
-        }
-        measurements['layer_intervals']=deepcopy(
-            inputs.get('layer_intervals',[]))
-        if coats==1 and inputs.get('wet'):
-            measurements['wet']=deepcopy(inputs['wet'])
-        if coats in (2,3):
-            from .akz_layer_totals import with_wet_layers
-            wet=deepcopy(inputs.get('wet_intervals',[]))
-            measurements['wet_intervals']=wet
-        climate=measurements_from_ranges(number,measurements,coats=coats)
-        if coats in (2,3):
-            climate=with_wet_layers(climate,wet,coats)
+        if archived:
+            verify_midrange_provenance(archived)
+            if isinstance(inputs,dict):
+                original=interval_fields(interval_inputs(archived['measurement_intervals']))
+                submitted={key:pair for key,pair in interval_fields(inputs).items()
+                           if any(str(pair.get(edge) or '').strip() for edge in ('min','max'))}
+                if (submitted.keys()!=original.keys() or
+                        any(numeric_bounds(key,submitted[key])[2]!=numeric_bounds(key,pair)[2]
+                            for key,pair in original.items())):
+                    raise Stop('АКЗ №'+str(number)+': нельзя менять сохранённые диапазоны при корректировке отгрузки.')
+            climate=deepcopy(archived)
+        else:
+            coats=inputs.get('coats')
+            if type(coats) is not int or coats not in (1,2,3):
+                raise Stop('Не определён утверждённый 1/2/3-слойный формат '
+                           'АКЗ №'+str(number)+'.')
+            scope=sample_scope(data.get('project'),data.get('number'),number)
+            previous=previews.get(str(number)) or prior.get(number,{}).get('calculation_samples')
+            climate=measurements_from_ranges(number,inputs,coats=coats,sample_scope=scope,previous=previous)
         # Paint type comes from the CURRENT project's catalogue, never
         # hidden first-passport findings. Do not make up missing paint.
         colors=sorted({
@@ -137,7 +147,7 @@ def prepare_for_check(saved):
         climate['basis']='; '.join(
             Path(proof['path']).name for proof in specific
         )
-        details=inputs.get('layer_details')
+        details=inputs.get('layer_details') if inputs else None
         if details:
             climate['layer_details']=deepcopy(details)
         climates.append(climate)

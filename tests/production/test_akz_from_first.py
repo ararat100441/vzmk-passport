@@ -16,6 +16,18 @@ class Object:
     pass
 
 
+class Note:
+    def __init__(self, value):
+        self.value = value
+
+    def Text(self, value=None, start=None, overwrite=None):
+        if value is None:
+            return self.value
+        if start != len(self.value) + 1 or overwrite is not False:
+            raise AssertionError('Existing notes must be appended without overwriting.')
+        self.value += value
+
+
 class Ref:
     def __init__(self,s,name):
         self.s=s;self.name=name
@@ -24,6 +36,7 @@ class Ref:
         self.Borders=Object()
         self.Font=Object()
         self.Formula=None
+        self.Comment=None
         self._number='dd.mm.yyyy'
         self.NumberFormat=self._number
         self.NumberFormatLocal='ДД.ММ.ГГГГ'
@@ -33,6 +46,7 @@ class Ref:
     @Value2.setter
     def Value2(self,value):
         self.s.data[self.name]=value
+    def AddComment(self,value):self.Comment=Note(value)
     def FillDown(self):self.s.operations.append(('FillDown',self.name))
     def Insert(self):self.s.operations.append(('Insert',self.name))
     def Delete(self):self.s.operations.append(('Delete',self.name))
@@ -71,6 +85,7 @@ class Sheet:
         self.UsedRange.Rows=Object()
         self.UsedRange.Rows.Count=21
         self.PageSetup=Object()
+        self.PageSetup.CenterFooter=''
         self.Application=Object()
         self.Application.DecimalSeparator=','
     def Range(self,key):
@@ -130,6 +145,36 @@ class FirstAKZContract(unittest.TestCase):
         self.assertEqual(s.Range('E22').Formula,'=H4-1')
         self.assertEqual(s.Range('D49').Formula,'=H4')
         self.assertTrue(result['wet_film_formula_preserved'])
+        self.assertEqual(s.PageSetup.CenterFooter,'')
+        self.assertTrue(all(cell.Comment is None for cell in s.refs.values()))
+
+    def test_range_sample_marks_only_calculated_act_values(self):
+        from production_app.measurement_ranges import measurements_from_ranges
+        s = Sheet()
+        s.data['E4'] = '1/2026 от '
+        for pos, formula in AKZ_FORMULAS.items():
+            s.Range(pos).Formula = formula
+        s.PageSetup.CenterFooter = 'Исходная отметка формы'
+        s.Range('E27').AddComment('Согласованное примечание')
+        original_format = s.Range('E27').NumberFormat
+        inputs = {
+            'air': {'min': '24', 'max': '28'},
+            'surface': {'min': '18', 'max': '21'},
+            'humidity': {'min': '30', 'max': '38'},
+            'wet': {'min': '105', 'max': '125'},
+            'layer_intervals': [{'layer': 1, 'min': '42', 'max': '56'}],
+        }
+        climate = measurements_from_ranges(0, inputs, sample_scope=['DEV', '2/2026', '0'])
+        fill_first_akz(s, number='2/2026', akz_date='2026-10-22', climate=climate)
+        footer = s.PageSetup.CenterFooter
+        self.assertTrue(footer.startswith('Исходная отметка формы'))
+        self.assertIn('АКЗ: климат и толщины — расчётные значения по диапазонам', footer)
+        marked = {key for key, cell in s.refs.items() if cell.Comment is not None}
+        self.assertEqual(marked, {'E27', 'E28', 'E31', 'E32', 'E33', 'E34'})
+        self.assertEqual(s.Range('E27').Comment.Text(),
+                         'Согласованное примечание\nРасчётное значение по введённым диапазонам АКЗ.')
+        self.assertEqual(s.Range('E27').Value2, float(climate['wet_thickness']))
+        self.assertEqual(s.Range('E27').NumberFormat, original_format)
 
     def test_missing_data_does_not_persist_any_excel_file(self):
         s=Sheet()

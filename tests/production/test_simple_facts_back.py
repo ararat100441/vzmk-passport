@@ -4,6 +4,7 @@ Back saves the current window *without certifying* any inspection. Generate
 prepares numeric values and lets the existing strict engine check evidence.
 """
 import inspect
+from decimal import Decimal
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -106,11 +107,12 @@ class BackDraft(unittest.TestCase):
         self.assertEqual(len(prepared['climates']),1)
         actual=prepared['climates'][0]
         self.assertEqual(actual['variant'],0)
-        self.assertEqual(actual['air'],'25')
-        self.assertEqual(actual['surface'],'21')
-        self.assertEqual(actual['humidity'],'55')
-        self.assertEqual(actual['dew'],'15.3')
-        self.assertEqual(actual['thickness'],'110')
+        samples=actual['calculation_samples']
+        self.assertEqual([actual[key] for key in ('air','surface','humidity')],
+                         [samples[key]['value'] for key in ('air','surface','humidity')])
+        from production_app.measurement_ranges import magnus_dew_point
+        self.assertEqual(Decimal(actual['dew']),magnus_dew_point(actual['air'],actual['humidity']))
+        self.assertEqual(actual['thickness'],samples['layer_1']['value'])
         self.assertEqual(actual['material'],'Грунт-1')
         self.assertEqual(actual['basis'],'')
         self.assertFalse(prepared['confirmed'])

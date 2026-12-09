@@ -40,10 +40,14 @@ class Cell:
     def __init__(self, value, *, native_style=None):
         self.Value2=value
         self.HasFormula=False
+        self.Comment=None
         self.NumberFormat=('BuiltinDate14' if native_style=='date14'
                            else 'BuiltinTime20' if native_style=='time20'
                            else 'General')
         self.NumberFormatLocal=self.NumberFormat
+
+    def AddComment(self,value):
+        self.Comment=SimpleNamespace(Text=lambda:value)
 
     @property
     def Text(self):
@@ -64,6 +68,7 @@ class Sheet:
         native_styles=native_styles or {}
         self._cells={(i+1,1):Cell(value,native_style=native_styles.get(i+1))
                      for i,value in enumerate(values)}
+        self.PageSetup=SimpleNamespace(CenterFooter='Текст формы')
         self.UsedRange=SimpleNamespace(Row=1,Column=1,
                                        Rows=SimpleNamespace(Count=len(values)),
                                        Columns=SimpleNamespace(Count=1))
@@ -130,6 +135,24 @@ class HistoricalAKZ(unittest.TestCase):
         self.assertEqual(sheet.Cells(5,1).Value2,'Акт АКЗ от 19.10.2026')
         self.assertEqual(formats,[(sheet.Cells(row,1).NumberFormat,
                       sheet.Cells(row,1).NumberFormatLocal) for row in (1,2,3)])
+
+    def test_range_sample_tokens_keep_inputs_and_dates_unmarked(self):
+        sheet = Sheet([
+            '{{AIR}}', '{{WET_THICKNESS}}', '{{LAYER_1_MIN}}',
+            'Точка росы {{DEW}}', '{{AKZ_LAYER_1_WET_AVG}}', 'Дата {{AKZ_DATE}}',
+        ])
+        tokens_excel(sheet, {
+            'AIR': '24.1', 'WET_THICKNESS': '112.6', 'LAYER_1_MIN': '80',
+            'DEW': '13.2', 'AKZ_LAYER_1_WET_AVG': '100', 'AKZ_DATE': '19.10.2026',
+        }, calculated_akz=True)
+        note = 'Расчётное значение по введённым диапазонам АКЗ.'
+        self.assertEqual([sheet.Cells(row, 1).Comment.Text() if sheet.Cells(row, 1).Comment
+                          else None for row in range(1, 7)],
+                         [note, note, None, note, None, None])
+        self.assertEqual(sheet.Cells(2, 1).Value2, 112.6)
+        self.assertEqual(sheet.Cells(3, 1).Value2, 80.0)
+        self.assertIn('АКЗ: климат и толщины — расчётные значения по диапазонам',
+                      sheet.PageSetup.CenterFooter)
 
     def test_literal_english_time_mask_refused_without_modification(self):
         class WrongVisibleCell(Cell):
