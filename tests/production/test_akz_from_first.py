@@ -46,6 +46,18 @@ class Ref:
     @Value2.setter
     def Value2(self,value):
         self.s.data[self.name]=value
+    @property
+    def Text(self):
+        value=self.Value2
+        if not isinstance(value,(int,float)):
+            return str(value)
+        style=self.NumberFormat
+        if style=='General' or style==self._number:
+            visible=str(value)
+        else:
+            decimals=len(style.split('.')[-1]) if '.' in style else 0
+            visible=f'{value:.{decimals}f}'
+        return visible.replace('.',',')
     def AddComment(self,value):self.Comment=Note(value)
     def FillDown(self):self.s.operations.append(('FillDown',self.name))
     def Insert(self):self.s.operations.append(('Insert',self.name))
@@ -88,6 +100,7 @@ class Sheet:
         self.PageSetup.CenterFooter=''
         self.Application=Object()
         self.Application.DecimalSeparator=','
+        self.Application.ThousandsSeparator=' '
     def Range(self,key):
         if key not in self.refs:self.refs[key]=Ref(self,key)
         return self.refs[key]

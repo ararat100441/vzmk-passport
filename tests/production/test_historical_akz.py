@@ -60,6 +60,9 @@ class Cell:
         if self.NumberFormatLocal=='дд.мм.гггг':
             dt=date(1899,12,30)+timedelta(days=int(self.Value2))
             return dt.strftime('%d.00.%Y')  # PR10/PR11 actual native failure
+        if isinstance(self.Value2,(int,float)) and self.NumberFormat.startswith('0'):
+            places=len(self.NumberFormat.partition('.')[2])
+            return f'{self.Value2:.{places}f}'
         return str(self.Value2)
 
 
@@ -69,6 +72,7 @@ class Sheet:
         self._cells={(i+1,1):Cell(value,native_style=native_styles.get(i+1))
                      for i,value in enumerate(values)}
         self.PageSetup=SimpleNamespace(CenterFooter='Текст формы')
+        self.Application=SimpleNamespace(DecimalSeparator='.',ThousandsSeparator=',')
         self.UsedRange=SimpleNamespace(Row=1,Column=1,
                                        Rows=SimpleNamespace(Count=len(values)),
                                        Columns=SimpleNamespace(Count=1))

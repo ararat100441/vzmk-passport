@@ -121,7 +121,7 @@ from .word_controls import fill_word_controls
 from .facts import validate_layer_ranges,validate_dry_averages,validate_layer_details
 from .real_forms import values_for_documents,validate_uzk_details,UZK_HEADERS,uzk_details_to_table
 from .automatic_acts import ordered_vik_names,joint_text
-from .akz_from_first import mark_calculated_akz
+from .akz_from_first import mark_calculated_akz,set_calculated_akz_number
 from .measurement_ranges import RANGE_SAMPLE_METHOD
 
 ROLES={'appendix':'.xlsx','vik':'.docx','uzk':'.docx','quality':'.docx'}
@@ -487,7 +487,11 @@ def tokens_excel(sheet,values,*,calculated_akz=False):
                     numeric_value=Decimal(str(values[key]).replace(',','.'))
                     if not numeric_value.is_finite():
                         raise Stop('Некорректное числовое поле Excel: '+key)
-                    cell.Value2=float(numeric_value)
+                    if calculated_akz and key in calculated_keys:
+                        set_calculated_akz_number(sheet,cell,numeric_value,
+                                                  f'строка {row}, столбец {col} ({key})')
+                    else:
+                        cell.Value2=float(numeric_value)
                     continue
                 for key,value in values.items():v=v.replace('{{'+key+'}}',str(value))
                 cell.Value2=v

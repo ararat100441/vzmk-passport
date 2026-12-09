@@ -8,7 +8,7 @@ Current visible VOM supplies all seven columns of every appendix body row.
 Formatting, nonmeasurement formulas and other reference cells stay intact.
 """
 from datetime import date,datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from zipfile import ZipFile
 import re
 from xml.etree import ElementTree as ET
@@ -159,7 +159,7 @@ def _numeric(x,label):
     if (not v.is_finite() or
             label in ('thickness','humidity') and v<=0):
         raise Stop('АКЗ: нет измеренного значения '+label)
-    return float(v)
+    return v
 
 
 def _check_formula(s,cell,formula):
@@ -171,6 +171,41 @@ def _check_formula(s,cell,formula):
 
 RANGE_SAMPLE_FOOTER = 'АКЗ: климат и толщины — расчётные значения по диапазонам'
 RANGE_SAMPLE_NOTE = 'Расчётное значение по введённым диапазонам АКЗ.'
+
+
+def set_calculated_akz_number(sheet, cell, value, location):
+    """Write a numeric value and verify what Excel will print."""
+    expected = Decimal(str(value))
+    precise = expected.normalize()
+    error = ('АКЗ: Excel не может отобразить расчётное значение '
+             + format(expected,'f') + ' без потери точности в ячейке ' + location
+             + '. Увеличьте доступную ширину поля в согласованной форме АКЗ '
+             'или проверьте точность исходных диапазонов.')
+    if not expected.is_finite() or len(precise.as_tuple().digits)>15:
+        raise Stop(error)
+    encoded = float(expected)
+    decimal_separator = str(sheet.Application.DecimalSeparator)
+    thousands_separator = str(sheet.Application.ThousandsSeparator)
+
+    def shows_expected():
+        visible = str(cell.Text).strip()
+        if thousands_separator and thousands_separator != decimal_separator:
+            visible = visible.replace(thousands_separator,'')
+        visible = visible.replace(decimal_separator,'.')
+        try:
+            return (Decimal(visible)==expected and Decimal(str(cell.Value2))==expected)
+        except InvalidOperation:
+            return False
+
+    cell.Value2 = encoded
+    if not shows_expected():
+        places = max(0,-precise.as_tuple().exponent)
+        if places>30:
+            raise Stop(error)
+        cell.NumberFormat = '0.' + '0'*places if places else '0'
+        cell.Value2 = encoded
+        if not shows_expected():
+            raise Stop(error)
 
 
 def mark_calculated_akz(sheet, cells):
@@ -267,14 +302,20 @@ def fill_first_akz(s,*,number,akz_date,climate):
     cell.Value2=(day-date(1899,12,30)).days
     if before_format!=(cell.NumberFormat,cell.NumberFormatLocal):
         raise Stop('АКЗ: изменён исходный формат даты.')
-    for position,value in updates.items():s.Range(position).Value2=value
     if coats==2 and not phosphorit:
         # The supplied I27 has a RUB currency format. It is a thickness,
         # so use the first coat's numeric format in the new copy only.
         s.Range('I27').NumberFormat=s.Range('E27').NumberFormat
+    sampled = climate.get('calculation_method') == RANGE_SAMPLE_METHOD
+    for position,value in updates.items():
+        destination = s.Range(position)
+        if sampled and position[0] in columns:
+            set_calculated_akz_number(s,destination,value,position)
+        else:
+            destination.Value2=float(value)
     if 'E27' not in updates and s.Range('E27').Formula!=before_formula:
         raise Stop('АКЗ: затёрта формула расчёта мокрого слоя.')
-    if climate.get('calculation_method') == RANGE_SAMPLE_METHOD:
+    if sampled:
         # L/M hold unprinted helper values on the two-coat layout.
         mark_calculated_akz(s, [s.Range(position) for position in updates if position[0] in columns])
     return {'number':number,'date':day.isoformat(),

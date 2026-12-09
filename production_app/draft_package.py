@@ -31,7 +31,10 @@ from .quality_from_first import (
     is_exact_first_quality, _one_highlighted_cell, _fill_highlighted,
     DATE_RUN,
 )
-from .akz_from_first import is_first_akz, is_first_akz_appendix, fill_first_akz_appendix,reference_coats
+from .akz_from_first import (
+    is_first_akz,is_first_akz_appendix,fill_first_akz_appendix,reference_coats,
+    set_calculated_akz_number,
+)
 
 BANNER='ЧЕРНОВИК — НЕ ДЛЯ ВЫПУСКА'
 REFERENCE='ОБРАЗЕЦ: содержание выбранного паспорта требует проверки; новый контроль не подтверждён'
@@ -178,18 +181,20 @@ def _akz_draft(sheet,number,day,climate,*,coats=1):
         sheet.Range('H4').Value2=((day.date() if isinstance(day,datetime) else day)-date(1899,12,30)).days
     climate=climate or {}
     columns={1:('E',),2:('E','I'),3:('E','H','J')}[coats]
+    def write(position,value):
+        set_calculated_akz_number(sheet,sheet.Range(position),value,position)
     for column in columns:
         for row,key in ((31,'surface'),(32,'air'),(33,'humidity'),(34,'dew')):
             if key in climate:
-                sheet.Range(column+str(row)).Value2=float(climate[key])
+                write(column+str(row),climate[key])
     if coats>1:
         for row,key in ((27,'wet_averages'),(28,'dry_averages')):
             for column,entry in zip(columns,climate.get(key,[])):
-                sheet.Range(column+str(row)).Value2=float(entry['average'])
+                write(column+str(row),entry['average'])
         return
     for position,key in (('E27','wet_thickness'),('E28','thickness')):
         if key in climate:
-            sheet.Range(position).Value2=float(climate[key])
+            write(position,climate[key])
     if (climate or {}).get('wet_thickness') is None:
         sample=sample_wet
         if not isinstance(sample,(int,float)) or sample<=0:raise Stop('АКЗ: нет текущей мокрой толщины и числового образца E27.')
