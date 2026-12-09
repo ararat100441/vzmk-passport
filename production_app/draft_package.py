@@ -31,7 +31,7 @@ from .quality_from_first import (
     is_exact_first_quality, _one_highlighted_cell, _fill_highlighted,
     DATE_RUN,
 )
-from .akz_from_first import is_first_akz, is_first_akz_appendix, fill_first_akz_appendix
+from .akz_from_first import is_first_akz, is_first_akz_appendix, fill_first_akz_appendix,reference_coats
 
 BANNER='ЧЕРНОВИК — НЕ ДЛЯ ВЫПУСКА'
 REFERENCE='ОБРАЗЕЦ: содержание выбранного паспорта требует проверки; новый контроль не подтверждён'
@@ -94,12 +94,13 @@ def draft_climates(saved, rows, scope='', *, project=None, number=None):
             coats=inputs.get('coats')
         if samples:
             notes.append('АКЗ №'+key+': значения из диапазонов расчётные, только для черновика.')
-        if coats==1:
-            current=draft_climate(samples,1)
+        if coats in (1,2,3):
+            current=draft_climate(samples,coats)
             if current:climates[variant]=current
         else:
             current={}
-        if not {'air','surface','humidity','thickness','wet_thickness','dew'}.issubset(current):
+        thickness_keys={'wet_thickness','thickness'} if coats==1 else {'wet_averages','dry_averages'}
+        if not ({'air','surface','humidity','dew'}|thickness_keys).issubset(current):
             notes.append('АКЗ №'+key+': для незаполненных полей сохранены значения первого акта, '
                          'требуют проверки.')
     return climates,notes
@@ -169,15 +170,26 @@ def _word_copy(source,target,role,number,dates,vom,design):
     _save_preserving_parts(doc,source,target,relationships=role=='uzk')
 
 
-def _akz_draft(sheet,number,day,climate):
+def _akz_draft(sheet,number,day,climate,*,coats=1):
     """Change ONLY agreed variable cells; keep original formulas and sample data."""
     sample_wet=sheet.Range('E27').Value2
     sheet.Range('E4').Value2=number+' от '
     if day is not None:
         sheet.Range('H4').Value2=((day.date() if isinstance(day,datetime) else day)-date(1899,12,30)).days
-    for position,key in [('E27','wet_thickness'),('E28','thickness'),('E31','surface'),('E32','air'),('E33','humidity'),('E34','dew')]:
-        value=(climate or {}).get(key)
-        if value is not None:sheet.Range(position).Value2=float(value)
+    climate=climate or {}
+    columns={1:('E',),2:('E','I'),3:('E','H','J')}[coats]
+    for column in columns:
+        for row,key in ((31,'surface'),(32,'air'),(33,'humidity'),(34,'dew')):
+            if key in climate:
+                sheet.Range(column+str(row)).Value2=float(climate[key])
+    if coats>1:
+        for row,key in ((27,'wet_averages'),(28,'dry_averages')):
+            for column,entry in zip(columns,climate.get(key,[])):
+                sheet.Range(column+str(row)).Value2=float(entry['average'])
+        return
+    for position,key in (('E27','wet_thickness'),('E28','thickness')):
+        if key in climate:
+            sheet.Range(position).Value2=float(climate[key])
     if (climate or {}).get('wet_thickness') is None:
         sample=sample_wet
         if not isinstance(sample,(int,float)) or sample<=0:raise Stop('АКЗ: нет текущей мокрой толщины и числового образца E27.')
@@ -317,7 +329,9 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
                     book=open_excel(excel,target)
                     try:
                         s=book.Worksheets(1)
-                        if role==act:_akz_draft(s,actual_number,dates['akz_date'],climates.get(variant))
+                        if role==act:
+                            _akz_draft(s,actual_number,dates['akz_date'],climates.get(variant),
+                                       coats=reference_coats(source))
                         else:
                             from .akz_from_first import TITLE
                             sample_day=datetime.strptime(TITLE.fullmatch(str(s.Range('A1').Value2)).group(3),'%d.%m.%Y').date()
@@ -325,6 +339,8 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
                             office.fit_appendix_body(s,4,3+len(selected_rows))
                         s.PageSetup.CenterHeader=BANNER
                         s.PageSetup.CenterFooter='АКЗ №'+str(variant)+': '+str(len(selected_rows))+' марок. Без назначения: '+str(len(missing))+'.'
+                        if role==act and climates.get(variant):
+                            s.PageSetup.CenterFooter+='\nЗначения по введённым диапазонам — расчётные.'
                         excel.CalculateFullRebuild();book.Save()
                     finally:book.Close(SaveChanges=False)
                     outputs.append({'role':role,'path':str(target)})

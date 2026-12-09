@@ -35,21 +35,20 @@ def sample_interval(key, pair, previous, scope):
     if any(pair.get(edge) is None or not str(pair[edge]).strip() for edge in ('min', 'max')):
         return None
     low,high,bounds=numeric_bounds(key,pair)
+    if isinstance(previous,dict) and all(previous.get(k)==v for k,v in bounds.items()):
+        try:
+            numeric(previous.get('value'),key,low,high)
+            return previous
+        except Stop:
+            pass
     step = Decimal('0.1') if key in ('air', 'surface') else Decimal(1)
     first = int((low / step).to_integral_value(rounding=ROUND_CEILING))
     last = int((high / step).to_integral_value(rounding=ROUND_FLOOR))
     if first > last:
-        # A narrow interval can contain no integer or tenth. Preserve the
-        # precision of its entered endpoints in that case.
-        step = Decimal(1).scaleb(min(low.as_tuple().exponent, high.as_tuple().exponent))
+        # Numeric bounds give the same grid regardless of trailing zeroes.
+        step = Decimal(1).scaleb(min(low.normalize().as_tuple().exponent,
+                                     high.normalize().as_tuple().exponent))
         first, last = int(low / step), int(high / step)
-    if isinstance(previous, dict) and all(previous.get(k) == v for k, v in bounds.items()):
-        try:
-            old = numeric(previous.get('value'), key, low, high)
-            if old / step == (old / step).to_integral_value():
-                return previous
-        except Stop:
-            pass
     rng = Random(digest([scope, key, bounds]))
     value = format(step * rng.randint(first, last), 'f')
     return {**bounds, 'value': value}

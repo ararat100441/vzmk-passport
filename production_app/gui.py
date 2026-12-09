@@ -1107,7 +1107,6 @@ class App:
                 sample=sample_interval(key,raw,values.get(key),
                                        sample_scope(self.project.get(),self.number.get(),variant))
                 if sample is None:
-                    values.pop(key,None)
                     raise Stop('Заполните «От» и «До»: '+key)
                 values[key]=sample
                 return sample['value']
@@ -1184,7 +1183,7 @@ class App:
                         dry=Decimal(sample(dry_key,inputs[dry_key]))
                         wet_total+=wet;dry_total+=dry
                         summary.append(str(i)+': мокрая '+format(wet,'f')+
-                                       ', сухая накопительная '+
+                                       ', сухая слоя '+format(dry,'f')+', сухая накопительная '+
                                        format(dry_total,'f')+' мкм')
                     target.configure(
                         text='По слоям: '+'; '.join(summary)+

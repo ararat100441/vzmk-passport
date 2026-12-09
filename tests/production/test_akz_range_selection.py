@@ -113,6 +113,8 @@ def test_reusing_saved_values_and_amending_never_draw_again(monkeypatch):
 
 
 def test_two_coats_keep_independent_ranges_and_cumulative_totals():
+    from production_app.draft_package import draft_climates
+
     data=draft()
     inputs=data['akz_drafts']['0']
     inputs['coats']=2
@@ -124,6 +126,23 @@ def test_two_coats_keep_independent_ranges_and_cumulative_totals():
     assert Decimal(climate['wet_total'])==values['wet_1']+values['wet_2']
     assert climate['measurement_intervals']['wet_layers']==inputs['wet_intervals']
     assert verify_midrange_provenance(climate)
+    preview,_=draft_climates(data,data['marks'],project='DEV-АКЗ',number='2/2026')
+    for key in ('air','surface','humidity','dew','dry_averages','wet_averages','wet_total','thickness'):
+        assert preview[0][key]==climate[key]
+
+
+def test_equivalent_spelling_of_narrow_range_never_draws_again(monkeypatch):
+    from production_app import draft_values
+
+    key='layer_1'
+    saved={'min':'10.01','max':'10.02','value':'10.019'}
+    monkeypatch.setattr(draft_values,'Random',lambda *args:pytest.fail('No draw for identical bounds'))
+    assert draft_values.sample_interval(key,{'min':'10.01','max':'10.020'},saved,
+                                        ['DEV','2/2026','0'])==saved
+    assert draft_values.sample_interval(key,{'min':'10,010','max':'10,02'},saved,
+                                        ['DEV','2/2026','0'])==saved
+    assert draft_values.sample_interval(key,{'min':'10.01','max':'10.02'},saved,
+                                        ['DEV','2/2026','0'])==saved
 
 
 @pytest.mark.parametrize(('field', 'value'), [('air', '25'), ('thickness', '999'), ('dew', '0')])
