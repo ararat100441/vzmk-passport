@@ -216,6 +216,8 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
                                  current_geometry_inputs,apply_length_multipliers,has_manual_geometry,
                                  length_multiplier)
     geometry_facts=facts
+    facts.pop('uzk_retained_design',None)
+    facts.pop('uzk_retained_marks',None)
     if amend:
         original_marks={x['mark']:x for x in old_facts['marks']}
         for row in facts['marks']:
@@ -260,13 +262,13 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
             computed=calculate_current_geometry(design_vom,registry_geometry,manual_geometry,profile_geometry_source,**options)
         else:
             computed=calculate_design_characteristics(design_vom,geometry_facts,profile_geometry_source,**options)
+        computed=apply_length_multipliers(computed,facts['marks'])
         if amend:
             from .amendment import retained_design
             computed=[*retained_design(old_facts,expected),*computed]
         if shared_uzk is not None:
             totals={row['mark']:row for row in facts['marks']}
             computed=[{**row,'quantity':int(totals[row['mark']]['uzk_quantity'])} for row in computed]
-        computed=apply_length_multipliers(computed,facts['marks'],preserve_marks=retain_registry)
         if wants_design or manual or shared_uzk is not None:facts={**facts,'uzk_design':computed}
     if amend and not uzk_required:facts={**facts,'uzk_design':[]}
     accounting=None

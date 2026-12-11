@@ -386,7 +386,7 @@ class App:
         from .catalog_assignments import current_assignments
         from .shipment_sync import synchronize
         from .geometry_selection import GeometrySelection,geometry_choice_input
-        from .automatic_acts import (current_geometry_source,has_manual_geometry,current_geometry_inputs,
+        from .automatic_acts import (current_geometry_source,standalone_geometry,current_geometry_inputs,
                                      manual_dimensions,length_multiplier,requires_geometry_catalog)
         v=model.visible_vom(self.vom.get())
         source=find_shared_uzk(self.cfg,require=True)
@@ -399,7 +399,7 @@ class App:
         registry,manual=current_geometry_inputs(data['marks'],plan)
         for row in data['marks']:length_multiplier(row)
         for row in [*registry,*manual]:
-            if row['uzk_quantity'] and has_manual_geometry(row):
+            if row['uzk_quantity'] and standalone_geometry(row) and row.get('uzk_geometry_overrides') is None:
                 manual_dimensions(row)
         geometry=current_geometry_source(self.cfg,registry,manual)
         if geometry:
@@ -426,9 +426,10 @@ class App:
             self.write('Фактические результаты требуют проверки: '+str(exc))
 
     def error(self, exc, *, parent=None, task=None, context=None, request=None, allow_repair=True):
+        from .diagnostic_dialog import active_dialog
         from .diagnostic_ui import present
         owner = parent if parent is not None and parent.winfo_exists() else self.root
-        present(self, exc, owner, task=task, context=context, request=request, allow_repair=allow_repair)
+        present(self, exc, active_dialog(owner), task=task, context=context, request=request, allow_repair=allow_repair)
 
     def choose(self,var,directory):
         if self.active:return
@@ -458,10 +459,12 @@ class App:
                     # Historical counts and lengths belong to the issued design,
                     # not to the newly added items of a repeating mark.
                     rows=[{k:v for k,v in row.items() if k not in (
-                               'uzk_manual_requested','uzk_length_mm','uzk_thickness_mm')}
+                               'uzk_manual_requested','uzk_length_mm','uzk_thickness_mm','uzk_geometry_overrides')}
                           for row in facts['marks']]
                     self.facts={'marks':rows,'akz_drafts':facts.get('akz_drafts',{}),
-                                'akz_retained_climates':facts.get('climates',[])}
+                                'akz_retained_climates':facts.get('climates',[]),
+                                'uzk_retained_design':facts.get('uzk_design',[]),
+                                'uzk_retained_marks':facts['marks']}
                 self.add_marks_passport=(self.project.get(),self.number.get())
                 self.amendment_rows=origins
             return open_shipment(self,original_rows=original.rows,original_digest=original.digest,
@@ -505,6 +508,7 @@ class App:
 
         ttk.Button(buttons,text='Подтвердить',command=begin).pack(side='left',padx=4)
         ttk.Button(buttons,text='Отмена',command=window.destroy).pack(side='left',padx=4)
+        window.bind('<Escape>',lambda _:window.destroy())
         entry.focus_set();entry.selection_range(0,'end')
 
     def date_checked(self,result):
@@ -959,15 +963,16 @@ class App:
         ),wraplength=1090).pack(anchor='w',padx=10,pady=6)
         ttk.Label(d,text='Марка и расчётное количество УЗК заполняются из ВОМ и общего реестра. Профиль и № АКЗ — из справочника проекта. Редактирование: двойной щелчок. Старые заключения контроля автоматически не назначаются.',
                   wraplength=1060).pack(anchor='w',padx=10,pady=4)
-        cols=('mark','profile','akz','uzk_quantity','standard','uzk_length_mm','uzk_thickness_mm','uzk_length_multiplier')
+        dimension_columns=('L1','S1','L2','S2')
+        cols=('mark','profile','akz','uzk_quantity','standard',*dimension_columns,'uzk_length_multiplier')
         headings={'mark':'Марка','profile':'Профиль',
                   'akz':'№ АКЗ','uzk_quantity':'УЗК, шт','standard':'ГОСТ / НД',
-                  'uzk_length_mm':'L вручную, мм','uzk_thickness_mm':'S вручную, мм',
+                  **{key:key+', мм' for key in dimension_columns},
                   'uzk_length_multiplier':'Множитель длины'}
         table_frame=ttk.Frame(d)
         table_frame.pack(fill='both',expand=True,padx=10)
         grid=ttk.Treeview(table_frame,columns=cols,show='headings',height=12)
-        for key,width in zip(cols,(125,190,65,85,150,115,115,135)):
+        for key,width in zip(cols,(110,162,60,72,155,89,77,89,77,130)):
             grid.heading(key,text=headings[key])
             grid.column(key,width=width,stretch=False)
         y=ttk.Scrollbar(table_frame,orient='vertical',command=grid.yview)
@@ -978,6 +983,7 @@ class App:
         horizontal.pack(side='bottom',fill='x')
         grid.pack(side='left',fill='both',expand=True)
         old={str(r['mark']):dict(r) for r in saved.get('marks',[])}
+        edits={}
         # Data not displayed in this simple table stays intact internally.
         # No deleted column is interpreted as a positive control finding.
         hidden_fields={}
@@ -987,6 +993,8 @@ class App:
             extra=previous.get('uzk_manual_requested',0)
             if type(extra) is not int or not 0<=extra<=choice.get('manual_limit',0):extra=0
             amount=choice['uzk_quantity']+extra
+            edits[mark]={key:deepcopy(previous[key]) for key in
+                         ('uzk_geometry_overrides','uzk_length_mm','uzk_thickness_mm') if key in previous}
             hidden_fields[mark]={
                 k:previous[k] for k in ('paint','uzk_result','basis',
                                           'vik_result','vik_basis')
@@ -999,8 +1007,7 @@ class App:
                 if previous.get('akz') not in (None,'') else '',
                 str(amount),
                 str(previous.get('standard') or ''),
-                str(previous.get('uzk_length_mm') or '') if amount else '',
-                str(previous.get('uzk_thickness_mm') or '') if amount else '',
+                '','','','',
                 str(previous.get('uzk_length_multiplier',choice.get('uzk_length_multiplier',1))),
             ]
             grid.insert('','end',values=values)
@@ -1053,7 +1060,7 @@ class App:
         # If the project has ONE approved AKZ form but marks are unassigned,
         # show its blank ranges as a convenience — do not assign AKZ to marks.
         from .akz_ui import climate_variants,display_variants,source_coats
-        from .draft_values import recorded_samples,sample_interval,sample_scope
+        from .draft_values import preview_values,recorded_samples,sample_interval,sample_scope
         from .measurement_ranges import magnus_dew_point,validate_temperature_order
         current_profile=active_profile
         variants=climate_variants(current_profile)
@@ -1204,7 +1211,7 @@ class App:
                 wraplength=1010,justify='left')
             dew_status.grid(row=len(measurements)+3,column=0,
                             columnspan=3,sticky='w',pady=8)
-            def update_dew_display(*_, inputs=fields, target=dew_status,sample=preview,
+            def update_dew_display(*_, inputs=fields, target=dew_status,values=samples,
                                    variant=n,recorded=locked):
                 required=[inputs[k][edge].get().strip()
                           for k in ('air','surface','humidity')
@@ -1214,13 +1221,16 @@ class App:
                                      'после ввода воздуха и влажности.')
                     return
                 try:
-                    if not recorded:
+                    keys=('air','surface','humidity')
+                    if recorded:
+                        climate={key:values[key]['value'] for key in keys}|{'dew':recorded['dew']}
+                    else:
                         from .measurement_ranges import validate_range_safety
-                        validate_range_safety(variant,{key:{edge:var.get().strip() for edge,var in inputs[key].items()}
-                                                       for key in ('air','surface','humidity')})
-                    climate={key:sample(key,inputs[key]) for key in ('air','surface','humidity')}
-                    climate['dew']=(recorded['dew'] if recorded else
-                                    format(magnus_dew_point(climate['air'],climate['humidity']),'f'))
+                        entered={key:{edge:var.get().strip() for edge,var in inputs[key].items()} for key in keys}
+                        validate_range_safety(variant,entered)
+                        values.update(preview_values(entered,values,sample_scope(self.project.get(),self.number.get(),variant),strict=True))
+                        climate={key:values[key]['value'] for key in keys}
+                        climate['dew']=format(magnus_dew_point(climate['air'],climate['humidity']),'f')
                     label=('Расчётные значения. Воздух: '+climate['air']+' °C; поверхность: '+
                            climate['surface']+' °C; влажность: '+climate['humidity']+
                            ' %; точка росы: '+climate['dew']+' °C.')
@@ -1278,13 +1288,15 @@ class App:
             else:
                 akz_notice.configure(text='В справочнике нет подтверждённых '
                     'назначений АКЗ. Выберите действующие виды для марок.')
-        from .automatic_acts import (calculate_current_geometry,find_approved_geometry,current_geometry_inputs,
-                                     apply_length_multipliers,length_multiplier,has_manual_geometry,
-                                     manual_dimensions,geometry_workbook_issue,requires_geometry_catalog,
-                                     PROFILE_READ_ERRORS)
+        from .automatic_acts import (calculate_design_characteristics,find_approved_geometry,current_geometry_inputs,
+                                     apply_length_multipliers,length_multiplier,geometry_overrides,
+                                     geometry_workbook_issue,requires_geometry_catalog,
+                                     PROFILE_READ_ERRORS,_manual_dimension)
         from .geometry_selection import GeometrySelection,geometry_choice_input
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
+            for key in dimension_columns:row.pop(key)
+            row.update(edits[row['mark']])
             choice=uzk_plan[row['mark']]
             row['uzk_manual_requested']=manual_control_input(row['uzk_quantity'],row['mark'],choice)
             row['uzk_quantity']=choice['uzk_quantity']+row['uzk_manual_requested']
@@ -1350,9 +1362,8 @@ class App:
                                 pending.append(note)
                 except Stop as exc:errors.append(str(exc))
                 grid.item(item,values=vals)
-            text=('Проверьте ГОСТ / НД по проекту. Для реестрового УЗК сохраняется штатный выбор по умолчанию. '
-                  'При нескольких вариантах для ручного УЗК выберите ГОСТ. Если подбор недоступен, введите L и S вручную '
-                  'двойным щелчком по соответствующим ячейкам марки. Очистите обе ячейки для автоподбора.')
+            text=('Проверьте ГОСТ / НД по проекту. При нескольких вариантах для ручного УЗК выберите ГОСТ. '
+                  'Двойной щелчок по размеру открывает значение до умножения. Очистите поле для автоподбора.')
             if not positive:
                 text=('Новый УЗК не назначен.' if self.adding_marks()
                       else 'План УЗК — 0. ГОСТ / НД для расчёта УЗК не требуется.')
@@ -1386,50 +1397,231 @@ class App:
                 except Stop as exc:
                     grid.set(item,'uzk_quantity',old)
                     self.error(exc,parent=window)
-            if col==7:
+            if col==9:
                 try:
                     grid.set(item,'uzk_length_multiplier',length_multiplier(row_facts(item)))
                 except Stop as exc:
                     grid.set(item,'uzk_length_multiplier',old)
                     self.error(exc,parent=window)
-            if col in (1,3,4,5,6):update_standards()
+            if col in (1,3,4):update_standards()
             if col==2:refresh_akz()
 
-        def preview_geometry(*_):
-            current=[]
-            try:
-                current=[row_facts(item) for item in grid.selection()]
-                picked={row['mark'] for row in current}
-                registry,manual=current_geometry_inputs(current,uzk_plan)
-                auto=geometry_selection() if (requires_geometry_catalog(registry)
-                                              or requires_geometry_catalog(manual)) else None
-                if selection_error and not auto and requires_geometry_catalog(manual):
-                    row=next(r for r in manual if requires_geometry_catalog([r]))
-                    raise geometry_workbook_issue(row,geometry_path or self.cfg.get('profiles_workbook'),
-                                                  selection_error)
-                if auto:
-                    auto.apply_manual_standards(manual)
-                parts=calculate_current_geometry(
-                    replace(v,rows=tuple(r for r in v.rows if r[0] in picked)),registry,manual,
-                    auto.path if auto else None,expected_sha=auto.pin if auto else None,
-                    approved_rows=auto.known if auto else None) if current else []
-                parts=apply_length_multipliers(parts,current)
-                suffix='; '.join(r['mark']+': S='+r['thickness_mm']+' мм, L='+r['length_mm']+' мм, '+r['frequency_mhz']+' МГц, '+r['angle_deg']+'°' for r in parts)
-            except Stop as exc:suffix=str(exc)
-            standard_status.configure(text=standard_text+('\n'+suffix if suffix else ''))
+        from collections import defaultdict
+        from .automatic_acts import GEOMETRY_ORIGIN_LABELS
+        rows_by_mark=defaultdict(list)
+        for row in v.rows:rows_by_mark[str(row[0]).strip()].append(row)
+        retained_by_mark=defaultdict(list)
+        if self.adding_marks() and saved.get('uzk_retained_design'):
+            from .amendment import retained_design
+            for part in retained_design({'marks':saved['uzk_retained_marks'],
+                                         'uzk_design':saved['uzk_retained_design']},uzk_plan):
+                retained_by_mark[part['mark']].append(part)
+        shown={}
+
+        def active_allocations(row):
+            return [allocation[0] for allocation in current_geometry_inputs([row],uzk_plan)
+                    if allocation[0]['uzk_quantity']]
+
+        def calculate_groups(row,allocation):
+            needs_source=requires_geometry_catalog([allocation])
+            auto=geometry_selection() if needs_source else None
+            manual=allocation['control_source']=='MANUAL'
+            if needs_source and not auto and selection_error:
+                raise geometry_workbook_issue(allocation,geometry_path or self.cfg.get('profiles_workbook'),selection_error)
+            if auto and manual:
+                auto.apply_manual_standards([allocation])
+            parts=calculate_design_characteristics(
+                replace(v,rows=tuple(rows_by_mark[row['mark']])),{'marks':[allocation]},
+                auto.path if auto else None,expected_sha=auto.pin if auto else None,
+                approved_rows=auto.known if auto else None,manual_auto=manual,verify_source=False)
+            return apply_length_multipliers(parts,[row])
+
+        def raw_dimension(row,origin,index,key,part):
+            if row.get('uzk_geometry_overrides') is None and index==1:
+                allocations=active_allocations(row)
+                if allocations and origin==allocations[-1]['control_source'] and row.get('uzk_'+key):
+                    return str(row['uzk_'+key])
+            overrides=geometry_overrides({**row,'control_source':origin})
+            if key in overrides.get(str(index),{}):
+                return str(overrides[str(index)][key])
+            return part.get('base_length_mm' if key=='length_mm' else key,'')
+
+        def change_dimension(item,origin,index,key,value,parent):
+            row=row_facts(item)
+            value=value.strip()
+            if value:
+                try:_manual_dimension({key:value,'mark':row['mark']},key,('L' if key=='length_mm' else 'S')+str(index))
+                except Stop as exc:self.error(exc,parent=parent);return
+            overrides=deepcopy(row.get('uzk_geometry_overrides') or {})
+            if row.get('uzk_geometry_overrides') is None:
+                legacy={field:row['uzk_'+field] for field in ('length_mm','thickness_mm') if row.get('uzk_'+field)}
+                if legacy:
+                    overrides[active_allocations(row)[-1]['control_source']]={'1':legacy|{'standalone':True}}
+            groups=overrides.setdefault(origin,{})
+            group=groups.setdefault(str(index),{})
+            if value:group[key]=value
+            else:group.pop(key,None)
+            if not {'length_mm','thickness_mm'}<=group.keys():group.pop('standalone',None)
+            elif index==1 and not shown[item][0].get(origin):group['standalone']=True
+            if not group:groups.pop(str(index))
+            if not groups:overrides.pop(origin)
+            edits[row['mark']]={'uzk_geometry_overrides':overrides,'uzk_length_mm':'','uzk_thickness_mm':''}
+
+        def preview_geometry(item):
+            row=row_facts(item)
+            groups={}
+            errors=[]
+            for allocation in active_allocations(row):
+                origin=allocation['control_source']
+                try:
+                    groups[origin]=calculate_groups(row,allocation)
+                except Stop as exc:
+                    errors.append(str(exc))
+                    groups[origin]=[]
+            shown[item]=(groups,errors)
+            origin=next(iter(groups),None)
+            parts=groups.get(origin,[])
+            if origin is None and retained_by_mark.get(row['mark']):
+                history=retained_by_mark[row['mark']]
+                historical_origin=history[0].get('control_source','REGISTRY')
+                parts=[part for part in history if part.get('control_source','REGISTRY')==historical_origin]
+            for pos,column in enumerate(dimension_columns):
+                index=pos//2+1
+                key='length_mm' if pos%2==0 else 'thickness_mm'
+                value=parts[index-1][key] if index<=len(parts) else ''
+                if origin and not parts:
+                    value=raw_dimension(row,origin,index,key,{})
+                grid.set(item,column,str(value).replace('.',','))
+
+        def select_geometry(*_):
+            selected=grid.selection()
+            groups,errors=shown.get(selected[0],({},[])) if selected else ({},[])
+            history=retained_by_mark.get(grid.set(selected[0],'mark')) if selected else None
+            note=''
+            if groups:
+                origin=next(iter(groups))
+                note='В столбцах L/S: '+GEOMETRY_ORIGIN_LABELS[origin]+'.'
+                if len(groups)>1 or any(len(parts)>2 for parts in groups.values()):
+                    note+=' Все части контроля доступны по кнопке «Группы УЗК…».'
+            if history:
+                if not groups:note='В столбцах L/S: ранее учтённый УЗК.'
+                note+=' Ранее учтённая геометрия доступна по кнопке «Группы УЗК…».'
+            standard_status.configure(text='\n'.join(filter(None,[standard_text,note,*errors])))
+            groups_button.configure(state='normal' if groups or history else 'disabled')
+
+        def refresh_geometry():
+            for item in grid.get_children():preview_geometry(item)
+            select_geometry()
+
+        def groups_dialog():
+            item=grid.selection()[0]
+            mark=grid.set(item,'mark')
+            dialog=tk.Toplevel(window)
+            dialog.title('Группы УЗК — '+mark)
+            dialog.transient(window)
+            self.fit(dialog,710,380)
+            buttons=ttk.Frame(dialog,padding=8)
+            buttons.pack(side='bottom',fill='x')
+            ttk.Label(dialog,text='Двойной щелчок — размер до умножения. Очистите поле для автоподбора.',
+                      wraplength=670).pack(anchor='w',padx=10,pady=8)
+            frame=ttk.Frame(dialog,padding=8)
+            frame.pack(fill='both',expand=True)
+            groups_grid=ttk.Treeview(frame,columns=('origin','group','length_mm','thickness_mm'),show='headings',height=7)
+            for key,label,width in zip(groups_grid['columns'],('Контроль','Группа','L, мм','S, мм'),(190,70,120,100)):
+                groups_grid.heading(key,text=label)
+                groups_grid.column(key,width=width)
+            scrollbar=ttk.Scrollbar(frame,command=groups_grid.yview)
+            groups_grid.configure(yscrollcommand=scrollbar.set)
+            scrollbar.pack(side='right',fill='y')
+            groups_grid.pack(fill='both',expand=True)
+            group_rows={}
+            status=ttk.Label(dialog,wraplength=670)
+            def fill():
+                group_rows.clear()
+                for child in groups_grid.get_children():groups_grid.delete(child)
+                grouped,errors=shown[item]
+                row=row_facts(item)
+                for origin,parts in grouped.items():
+                    overrides=geometry_overrides({**row,'control_source':origin})
+                    indices=set(range(1,len(parts)+1))|{int(index) for index in overrides}|{1}
+                    for index in sorted(indices):
+                        part=parts[index-1] if index<=len(parts) else {}
+                        dims=[part.get(key) or raw_dimension(row,origin,index,key,part)
+                              for key in ('length_mm','thickness_mm')]
+                        child=groups_grid.insert('','end',values=(GEOMETRY_ORIGIN_LABELS[origin],index,
+                            *(str(value).replace('.',',') for value in dims)))
+                        group_rows[child]=(origin,index,part)
+                for part in retained_by_mark.get(mark,[]):
+                    label='Учтённый · '+GEOMETRY_ORIGIN_LABELS[part.get('control_source','REGISTRY')]
+                    groups_grid.insert('','end',values=(label,part.get('geometry_group',''),
+                                                       part['length_mm'].replace('.',','),part['thickness_mm'].replace('.',',')))
+                status.configure(text='\n'.join(errors))
+            def edit_value(child,col):
+                origin,index,part=group_rows[child]
+                return raw_dimension(row_facts(item),origin,index,groups_grid['columns'][col],part)
+            def edited(child,col,old,new,*,picked):
+                origin,index,_=group_rows[child]
+                change_dimension(item,origin,index,groups_grid['columns'][col],new,dialog)
+                update_standards()
+                refresh_geometry()
+                fill()
+            self.editable(groups_grid,immutable={0,1},on_cell_change=edited,editor_value=edit_value,
+                          can_edit=lambda child,col:child in group_rows)
+            def close_groups(_=None):
+                pending=groups_grid._pending_editor_commit
+                if pending:pending()
+                dialog.destroy()
+                window.grab_set()
+                grid.focus_set()
+                return 'break'
+            ttk.Button(buttons,text='Закрыть',command=close_groups).pack(side='right')
+            status.pack(fill='x',padx=10)
+            dialog.protocol('WM_DELETE_WINDOW',close_groups)
+            dialog.bind('<Escape>',close_groups)
+            fill()
+            dialog.grab_set()
+            groups_grid.focus_set()
+
+        groups_button=ttk.Button(footer,text='Группы УЗК…',command=groups_dialog,state='disabled')
+        groups_button.pack(side='left',padx=6)
+
+        def table_dimension(item,col):
+            groups,_=shown[item]
+            origin=next(iter(groups))
+            index=(col-5)//2+1
+            key='length_mm' if col%2 else 'thickness_mm'
+            parts=groups[origin]
+            return origin,index,key,parts[index-1] if index<=len(parts) else {}
+
+        def edit_value(item,col):
+            if 5<=col<=8:
+                return raw_dimension(row_facts(item),*table_dimension(item,col))
+            return grid.item(item,'values')[col]
+
+        def edited(item,col,old,new,*,picked):
+            if 5<=col<=8:
+                origin,index,key,_=table_dimension(item,col)
+                change_dimension(item,origin,index,key,new,window)
+                update_standards()
+            else:
+                changed_standard(item,col,old,new,picked=picked)
 
         def can_edit(item,col):
             choice=uzk_plan[grid.set(item,'mark')]
             if col==3:return bool(choice.get('manual_limit'))
             if col==4:return geometry_profile_input(row_facts(item))[0] is not None
-            if col in (5,6):return bool(geometry_row(row_facts(item))['uzk_quantity'])
-            if col==7:return bool(row_facts(item)['uzk_quantity'])
+            if 5<=col<=8:
+                groups,_=shown[item]
+                first=next(iter(groups.values()),None)
+                return first is not None and (col<=6 or len(first)>1)
+            if col==9:return bool(active_allocations(row_facts(item)))
             return not choice.get('amendment_original')
 
         update_standards()
-        self.editable(grid,immutable={0},on_change=preview_geometry,choices={4:standard_options},
-                      on_cell_change=changed_standard,can_edit=can_edit,advance=(3,5,6,7))
-        grid.bind('<<TreeviewSelect>>',preview_geometry)
+        refresh_geometry()
+        self.editable(grid,immutable={0},on_change=refresh_geometry,choices={4:standard_options},
+                      on_cell_change=edited,can_edit=can_edit,advance=(3,5,6,7,8,9),editor_value=edit_value)
+        grid.bind('<<TreeviewSelect>>',select_geometry)
         refresh_akz()
 
         def go_back():
@@ -1444,19 +1636,7 @@ class App:
                 if callable(pending):pending()
                 from .simple_facts import save_screen_draft
                 from .fact_defaults import remember_defaults
-                from .draft_values import preview_values
                 visible=[row_facts(item) for item in grid.get_children()]
-                current,manual=current_geometry_inputs(visible,uzk_plan)
-                for row in visible:row['uzk_length_multiplier']=length_multiplier(row)
-                for row in [*current,*manual]:
-                    if row['uzk_quantity'] and has_manual_geometry(row):
-                        manual_dimensions(row)
-                if selection and (requires_geometry_catalog(current) or requires_geometry_catalog(manual)):
-                    selection.verify_source()
-                    errors=update_standards()
-                    if errors:
-                        raise Stop('\n'.join(errors))
-                    visible=[row_facts(item) for item in grid.get_children()]
                 climate_drafts={}
                 for n,info in variant_forms.items():
                     values={
@@ -1508,10 +1688,13 @@ class App:
                     else preview_values(values,previews.get(key,{}),sample_scope(self.project.get(),self.number.get(),key))
                     for key,values in climate_drafts.items()}
                 self.facts=draft
-                if selection:self.cfg=selection.settings()
-                self.cfg['last_project']=self.project.get()
-                save_settings(self.settings_path(),self.cfg)
-                try:remember_defaults(self.project.get(),self.cfg.get('training',False),scope,draft)
+                try:
+                    if selection:
+                        selection.verify_source()
+                        self.cfg=selection.settings()
+                    self.cfg['last_project']=self.project.get()
+                    save_settings(self.settings_path(),self.cfg)
+                    remember_defaults(self.project.get(),self.cfg.get('training',False),scope,draft)
                 except (Stop,OSError) as exc:
                     self.write('Ввод сохранён в заявке. Не удалось обновить настройки объекта: '+str(exc))
                 self.invalidate()
@@ -1522,15 +1705,19 @@ class App:
                            'выполняется при «Сформировать пакет».')
             except Exception as exc:self.error(exc,parent=window)
         window.protocol('WM_DELETE_WINDOW',go_back)
-        window.bind('<Escape>',lambda event:go_back())
+        def escape(_):
+            go_back()
+            return 'break'
+        window.bind('<Escape>',escape)
 
     def editable(self,tree,immutable=set(),on_change=None,choices=None,on_cell_change=None,can_edit=None,
-                 advance=()):
+                 advance=(),editor_value=None):
         tree._pending_editor_commit=None
         def edit(event):
             item=tree.identify_row(event.y);column=tree.identify_column(event.x)
             if not item or not column:return
-            open_cell(item,int(column[1:])-1)
+            try:open_cell(item,int(column[1:])-1)
+            except Stop as exc:self.error(exc,parent=tree.winfo_toplevel())
 
         def open_cell(item,col,*,reveal=False):
             pending=tree._pending_editor_commit
@@ -1558,7 +1745,8 @@ class App:
                 current=tree.item(item,'values')[col]
                 entry.set(current if current in options else '')
             else:
-                entry=ttk.Entry(tree);entry.insert(0,tree.item(item,'values')[col])
+                initial=editor_value(item,col) if editor_value else tree.item(item,'values')[col]
+                entry=ttk.Entry(tree);entry.insert(0,initial)
             entry.place(x=x,y=y,width=w,height=h);entry.focus_set()
             if col in advance:entry.selection_range(0,'end')
             def done(e=None,*,picked=False):
@@ -1567,11 +1755,13 @@ class App:
                 old=values[col]
                 if col not in (choices or {}) or picked:
                     values[col]=entry.get()
-                tree.item(item,values=values)
+                changed=col in (choices or {}) or editor_value is None or str(values[col])!=str(initial)
+                if changed:tree.item(item,values=values)
                 tree._pending_editor_commit=None
                 entry.destroy()
-                if on_cell_change:on_cell_change(item,col,old,values[col],picked=picked)
-                if on_change:on_change()
+                if changed:
+                    if on_cell_change:on_cell_change(item,col,old,values[col],picked=picked)
+                    if on_change:on_change()
             tree._pending_editor_commit=done
             def lost_focus(e=None):
                 if col not in (choices or {}):
@@ -1994,4 +2184,6 @@ class App:
 
 
 def launch():
-    root=tk.Tk();App(root);root.mainloop()
+    root=tk.Tk();app=App(root)
+    root.report_callback_exception=lambda kind,error,trace:app.error(error,allow_repair=False)
+    root.mainloop()

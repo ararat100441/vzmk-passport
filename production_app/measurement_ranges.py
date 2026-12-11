@@ -8,6 +8,9 @@ from .storage import Stop
 DRAFT_SOURCE = 'DRAFT_RANGE_SAMPLE'
 RANGE_SOURCE = 'CURRENT_CONFIRMED_MEASURED_RANGE'
 RANGE_SAMPLE_METHOD = 'RANGE_SAMPLE_V1'
+NO_TEMPERATURE_PAIR = ('АКЗ: в диапазонах «От–До» нет допустимой пары температур. '
+                       'Верхняя граница температуры воздуха должна быть выше '
+                       'нижней границы температуры поверхности.')
 
 FIELDS={'air':(Decimal('-60'),Decimal('80')),
         'surface':(Decimal('-60'),Decimal('100')),
@@ -163,8 +166,11 @@ def interval_inputs(intervals):
 
 def validate_range_safety(variant,intervals):
     """Retain the former acceptance gate independently of the new selection."""
-    reference={key:climate_midrange(variant,key,intervals.get(key))
-               for key in ('air','surface','humidity')}
+    bounds={key:climate_bounds(variant,key,intervals.get(key))
+            for key in ('air','surface','humidity')}
+    if bounds['air'][1]<=bounds['surface'][0]:
+        raise Stop(NO_TEMPERATURE_PAIR)
+    reference={key:sum(pair)/2 for key,pair in bounds.items()}
     reference['dew']=magnus_dew_point(reference['air'],reference['humidity'])
     numeric(reference['dew'],'точка росы',-80,80)
     return validate_temperature_order(reference)

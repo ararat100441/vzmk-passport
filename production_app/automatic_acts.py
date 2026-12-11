@@ -12,7 +12,7 @@ accepted Stage4 rules. Do not silently fall back to an unapproved geometry,
 another standard, the first passport's historical measured outcome or DEV.
 """
 from collections import defaultdict
-from decimal import Decimal, localcontext
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 import re
 from xml.etree.ElementTree import ParseError
@@ -35,6 +35,9 @@ PROFILE_HEADINGS=(
 )
 DIMENSIONS={'h':4,'b':5,'b2':6,'s':7,'t':8,'D':9,'r':10,'R':15}
 PROFILE_READ_ERRORS=(Stop,OSError,BadZipFile,InvalidFileException,ParseError,XMLSyntaxError,KeyError,ValueError)
+ROUND_PIPE_RULE='КРУГЛАЯ_ТРУБА_КОЛЬЦО'
+PI=Decimal('3.141592653589793238462643383')
+GEOMETRY_ORIGIN_LABELS={'REGISTRY':'Реестровый УЗК','MANUAL':'Ручной УЗК'}
 
 
 def _decimal(value,what):
@@ -76,14 +79,15 @@ def _approved_rows(workbook):
             if not row[1]:continue
             if len(row)<=15 or not isinstance(row[1],str):
                 raise Stop('УЗК: некорректная строка справочника '+str(n))
-            if row[14] not in SUPPORTED_RULES:
+            rule=ROUND_PIPE_RULE if row[2]=='Круглая труба' else row[14]
+            if rule not in SUPPORTED_RULES and rule!=ROUND_PIPE_RULE:
                 continue  # No accepted UZK geometry rule for this profile.
             if row[13]=='КОНФЛИКТ':
                 continue
             profile={
                 'key':normalize_profile(row[1]),
                 'family':row[2], 'standard':row[3],
-                'uzk_rule':row[14],
+                'uzk_rule':rule,
                 'geometry':{
                     field:row[col] for field,col in DIMENSIONS.items()
                     if row[col] is not None
@@ -135,7 +139,7 @@ def find_approved_geometry(cfg,*,require=False):
 
 
 def has_manual_geometry(row):
-    return any(row.get(key) is not None and str(row[key]).strip()
+    return bool(row.get('uzk_geometry_overrides')) or any(row.get(key) is not None and str(row[key]).strip()
                for key in ('uzk_length_mm','uzk_thickness_mm'))
 
 
@@ -186,8 +190,33 @@ def manual_dimensions(row):
             _manual_dimension(row,'uzk_thickness_mm','S'))
 
 
+def geometry_overrides(row):
+    """Read per-origin groups for a current control allocation."""
+    origins=row.get('uzk_geometry_overrides') or {}
+    if not isinstance(origins,dict) or origins.keys()-{'REGISTRY','MANUAL'}:
+        raise manual_geometry_issue(row,'Неверно указано происхождение ручных размеров.')
+    groups=origins.get(row.get('control_source','REGISTRY'),{})
+    if not isinstance(groups,dict):
+        raise manual_geometry_issue(row,'Неверно указаны группы ручных размеров.')
+    for index,values in groups.items():
+        if (not isinstance(index,str) or not re.fullmatch(r'[1-9][0-9]*',index)
+                or not isinstance(values,dict) or not values
+                or values.keys()-{'length_mm','thickness_mm','standalone'}
+                or ('standalone' in values and values['standalone'] is not True)):
+            raise manual_geometry_issue(row,'Неверно указана группа ручных размеров.')
+    return groups
+
+
+def standalone_geometry(row):
+    if row.get('uzk_geometry_overrides') is not None:
+        groups=geometry_overrides(row)
+        return (groups.keys()=={'1'} and {'length_mm','thickness_mm'}<=groups['1'].keys()
+                and (not row.get('standard') or groups['1'].get('standalone')))
+    return has_manual_geometry(row)
+
+
 def requires_geometry_catalog(rows):
-    return any(row.get('uzk_quantity',0) not in (0,'0') and not has_manual_geometry(row)
+    return any(row.get('uzk_quantity',0) not in (0,'0') and not standalone_geometry(row)
                for row in rows)
 
 
@@ -220,11 +249,11 @@ def current_geometry_inputs(rows,plan):
         control=plan[row['mark']]
         count=int(row.get('uzk_manual_requested',0))
         automatic=control.get('registry_added',control['uzk_quantity'])
-        assigned={**row,'uzk_quantity':automatic}
+        assigned={**row,'uzk_quantity':automatic,'control_source':'REGISTRY'}
         if count and automatic:
             assigned.update(uzk_length_mm='',uzk_thickness_mm='')
         registry.append(assigned)
-        manual.append({**row,'uzk_quantity':count})
+        manual.append({**row,'uzk_quantity':count,'control_source':'MANUAL'})
     return registry,manual
 
 
@@ -258,7 +287,7 @@ def apply_length_multipliers(parts,rows,*,preserve_marks=()):
 
 
 def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=None,
-                                     approved_rows=None,manual_auto=False):
+                                     approved_rows=None,manual_auto=False,verify_source=True):
     """For every actually selected UZK mark: rows of independent S/L.
 
     No summation between marks. Repeated VOM rows of SAME mark are already
@@ -272,7 +301,7 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
 
     try:
         path=safe(profile_workbook) if profile_workbook else None
-        before=sha(path) if path else None
+        before=(sha(path) if verify_source else expected_sha) if path else None
         if expected_sha and before!=expected_sha:
             raise Stop('УЗК: справочник геометрии изменился после выбора.')
         known=approved_rows if approved_rows is not None else _approved_rows(path) if path else {}
@@ -298,8 +327,13 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
         if quantity==0:
             continue
         assigned=item.get('profile')
-        if has_manual_geometry(item):
-            length,thickness=manual_dimensions(item)
+        overrides=geometry_overrides(item)
+        if standalone_geometry(item):
+            if overrides:
+                length=_manual_dimension(overrides['1']|{'mark':mark},'length_mm','L1')
+                thickness=_manual_dimension(overrides['1']|{'mark':mark},'thickness_mm','S1')
+            else:
+                length,thickness=manual_dimensions(item)
             settings=frequency_angle(thickness)
             output.append({
                 'mark':mark, 'profile':str(assigned or ''), 'quantity':int(quantity),
@@ -307,6 +341,7 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 'segments':(), 'frequency_mhz':str(settings['frequency_mhz']),
                 'angle_deg':str(settings['angle_degrees']),
                 'geometry_reference':{'source':'MANUAL'},
+                **({'geometry_group':1,'geometry_override':dict(overrides['1'])} if overrides else {}),
             })
             continue
         try:
@@ -315,9 +350,17 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
             if not manual_auto:
                 raise
             raise manual_geometry_issue(item,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
-        for part in calculated['rows']:
-            s=_decimal(part['S'],'S профиля '+assigned)
-            l=_decimal(_decimal(part['L'],'L профиля '+assigned)*quantity,'L профиля '+assigned)
+        groups=calculated['rows']
+        if overrides.keys()-{str(i) for i in range(1,len(groups)+1)}:
+            raise manual_geometry_issue(item,'Ручные размеры относятся к отсутствующей группе профиля.')
+        for index,part in enumerate(groups,1):
+            automatic_s=_decimal(part['S'],'S профиля '+assigned)
+            automatic_l=_decimal(_decimal(part['L'],'L профиля '+assigned)*quantity,'L профиля '+assigned)
+            override=overrides.get(str(index),{})
+            values=override|{'mark':mark}
+            s=_manual_dimension(values,'thickness_mm','S'+str(index)) if 'thickness_mm' in override else automatic_s
+            l=_manual_dimension(values,'length_mm','L'+str(index)) if 'length_mm' in override else automatic_l
+            settings=frequency_angle(s)
             output.append({
                 'mark':mark,
                 'profile':str(assigned),
@@ -325,8 +368,12 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 'thickness_mm':_string_decimal(s),
                 'length_mm':_string_decimal(l),
                 'segments':tuple(part['parts']),
-                'frequency_mhz':str(part['frequency_mhz']),
-                'angle_deg':str(part['angle_degrees']),
+                'frequency_mhz':str(settings['frequency_mhz']),
+                'angle_deg':str(settings['angle_degrees']),
+                'geometry_group':index,
+                'automatic_length_mm':_string_decimal(automatic_l),
+                'automatic_thickness_mm':_string_decimal(automatic_s),
+                **({'geometry_override':dict(override)} if override else {}),
                 'geometry_reference':{
                     'path':str(path),'sha256':before,
                     'sheet':'Профили','row':line,
@@ -334,7 +381,7 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                     'uzk_rule':profile['uzk_rule'],
                 },
             })
-    if path and sha(path)!=before:
+    if path and verify_source and sha(path)!=before:
         issue=Stop('УЗК: Профили.xlsx изменился во время расчёта.')
         raise source_issue(issue) if manual_auto else issue
     return output
@@ -380,7 +427,14 @@ def _approved_geometry(mark, assigned, standard, path, known):
     if not str(profile['standard'] or '').strip():
         raise Stop('УЗК: не определён применимый ГОСТ / НД для марки '+mark+'.')
     try:
-        calculated=calculate_uzk({'status':'FOUND','profile':profile})
+        if profile['uzk_rule']==ROUND_PIPE_RULE:
+            from profiles_stage4.model import validate_geometry
+            dimensions=validate_geometry(profile['family'],profile['geometry'])
+            length=(PI*Decimal(str(dimensions['D']))).quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
+            calculated={'status':'CALCULATED',
+                        'rows':[{'L':length,'S':dimensions['s'],'parts':['кольцевой шов']}]}
+        else:
+            calculated=calculate_uzk({'status':'FOUND','profile':profile})
     except ProfileError as exc:
         raise Stop('УЗК: неверная геометрия '+assigned+
                    ' в Профили.xlsx, строка '+str(line)+': '+str(exc)) from exc

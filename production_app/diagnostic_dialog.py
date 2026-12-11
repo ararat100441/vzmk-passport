@@ -76,9 +76,29 @@ def action_text(plan):
     return '\n'.join(sections)
 
 
+def active_dialog(parent):
+    """Return the actual owner, closing an open Tcl-only combobox list first."""
+    try:
+        grab = parent.grab_current()
+    except KeyError:
+        popup = parent.tk.call('grab', 'current', str(parent))
+        owner = parent.nametowidget(parent.tk.call('winfo', 'parent', popup))
+        if not isinstance(owner, ttk.Combobox):
+            raise
+        parent.tk.call('ttk::combobox::Unpost', str(owner))
+        parent.update_idletasks()
+        grab = parent.grab_current()
+        if grab is None:
+            grab = owner.winfo_toplevel()
+            grab.grab_set()
+    return grab.winfo_toplevel() if grab is not None else parent.winfo_toplevel()
+
+
 def _modal(parent, title, text, *, folder=None, offers=(), copy_text=None):
+    parent = active_dialog(parent)
     parent.update_idletasks()
     previous_grab = parent.grab_current()
+    grab_status = previous_grab.grab_status() if previous_grab is not None else None
     previous_focus = parent.focus_lastfor()
     window = tk.Toplevel(parent)
     window.withdraw()
@@ -155,14 +175,18 @@ def _modal(parent, title, text, *, folder=None, offers=(), copy_text=None):
                     raise
                 return outcome
         window.grab_set()
+        window.lift()
         close.focus_set()
         parent.wait_window(window)
     finally:
         dismiss()
-        if previous_grab is not None and previous_grab.winfo_exists():
-            previous_grab.grab_set()
-        if previous_focus is not None and previous_focus.winfo_exists():
-            previous_focus.focus_set()
+        if parent.winfo_exists() and parent.grab_current() is None:
+            if previous_grab is not None and previous_grab.winfo_viewable():
+                (previous_grab.grab_set_global if grab_status == 'global' else previous_grab.grab_set)()
+            if previous_focus is not None and previous_focus.winfo_viewable():
+                previous_focus.focus_set()
+            elif parent.winfo_viewable():
+                parent.focus_set()
     return outcome
 
 

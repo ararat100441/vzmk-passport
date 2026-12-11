@@ -1,9 +1,10 @@
 """Generate and reuse numeric previews of the entered AKZ ranges."""
+from bisect import bisect_left
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from random import Random
 
 from .facts import numeric
-from .measurement_ranges import DRAFT_SOURCE, FIELDS, interval_inputs,magnus_dew_point
+from .measurement_ranges import DRAFT_SOURCE, FIELDS, NO_TEMPERATURE_PAIR, interval_inputs,magnus_dew_point
 from .storage import Stop, digest
 
 def interval_fields(inputs):
@@ -65,7 +66,38 @@ def preview_values(inputs, previous, scope, *, strict=False):
             continue
         if sample is not None:
             result[key] = sample
+    if {'air', 'surface'} <= result.keys():
+        try:
+            select_temperature_pair(result, scope)
+        except Stop:
+            if strict:
+                raise
+            for key in ('air', 'surface'):
+                result.pop(key)
     return result
+
+
+def select_temperature_pair(samples, scope):
+    air, surface = (samples[key] for key in ('air', 'surface'))
+    if Decimal(air['value']) > Decimal(surface['value']):
+        return
+
+    def grid(sample):
+        low, high = (Decimal(sample[edge]) for edge in ('min', 'max'))
+        first = int((low * 10).to_integral_value(rounding=ROUND_CEILING))
+        last = int((high * 10).to_integral_value(rounding=ROUND_FLOOR))
+        return sorted({low, high, *(Decimal(i).scaleb(-1) for i in range(first, last + 1))})
+
+    surfaces = grid(surface)
+    feasible_air = [value for value in grid(air) if value > surfaces[0]]
+    if not feasible_air:
+        raise Stop(NO_TEMPERATURE_PAIR)
+    rng = Random(digest([scope, 'temperature_pair',
+                         [sample[edge] for sample in (air, surface) for edge in ('min', 'max')]]))
+    selected_air = rng.choice(feasible_air)
+    selected_surface = rng.choice(surfaces[:bisect_left(surfaces, selected_air)])
+    samples.update(air={**air, 'value': format(selected_air, 'f')},
+                   surface={**surface, 'value': format(selected_surface, 'f')})
 
 
 def recorded_samples(climate):

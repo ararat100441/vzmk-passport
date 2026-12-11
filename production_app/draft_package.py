@@ -73,7 +73,9 @@ def collect_marks(vom, planned, assigned, saved):
                      'uzk_manual_requested':extra,
                      'uzk_length_multiplier':previous.get('uzk_length_multiplier',1),
                      'uzk_length_mm':previous.get('uzk_length_mm',''),
-                     'uzk_thickness_mm':previous.get('uzk_thickness_mm','')})
+                     'uzk_thickness_mm':previous.get('uzk_thickness_mm',''),
+                     **({'uzk_geometry_overrides':previous['uzk_geometry_overrides']}
+                        if 'uzk_geometry_overrides' in previous else {})})
     return rows
 
 
