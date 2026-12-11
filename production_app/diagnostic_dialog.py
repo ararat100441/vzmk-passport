@@ -31,7 +31,10 @@ def format_diagnosis(diagnosis):
     lines = [diagnosis['title'], '', 'Причина', diagnosis['cause']]
     location = [f'{DETAIL_NAMES.get(key, key)} — {value}'
                 for key, value in details.items()
-                if key != 'repairable_suffix' and value is not None and value != '']
+                if key not in {'repairable_suffix', 'damaged_journals'} and value is not None and value != '']
+    damaged_journals = details.get('damaged_journals', [])
+    if len(damaged_journals) > 1:
+        location.extend(('Повреждённые журналы', *damaged_journals))
     if location:
         lines.extend(['', 'Где произошла ошибка', *location])
     if diagnosis.get('steps'):

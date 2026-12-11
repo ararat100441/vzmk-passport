@@ -10,6 +10,8 @@ from openpyxl import Workbook
 from production_app import core
 from production_app.amendment import control_plan, retained_design
 from production_app.automatic_acts import calculate_design_characteristics
+from production_app.diagnostic_dialog import format_diagnosis, known_folder
+from production_app.diagnostics import diagnose
 from production_app.owner_control import STATEMENT, declaration, require_declaration
 from production_app.project_visibility import closed_projects, save_settings, set_closed
 from production_app.shared_uzk import HEADERS, planned_control, verify_planned_quantities
@@ -147,7 +149,45 @@ class ShipmentAndProjects(unittest.TestCase):
             broken.parent.mkdir(parents=True);broken.write_bytes(b'{')
             waiting=broken.parent.parent/'valid'/'journal.json'
             core.journal_write(waiting,{'project':'P','number':'7/2026','phase':'NEEDS_READBACK'})
-            with self.assertRaises(Stop) as raised:
+            try:
                 core.pending(book)
-            self.assertTrue(all(x in str(raised.exception) for x in (str(broken),'P 7/2026','NEEDS_READBACK')))
+            except Stop as exc:
+                diagnostic=diagnose(exc)
+            else:
+                self.fail('Повреждённый журнал должен блокировать проверку')
+            self.assertTrue(all(x in diagnostic['raw'] for x in (str(broken),'P 7/2026','NEEDS_READBACK')))
+            self.assertEqual(diagnostic['code'],'JOURNAL')
+            self.assertEqual(diagnostic['details']['file'],str(broken))
+            self.assertEqual(diagnostic['details']['damaged_journals'],[str(broken)])
+            self.assertIn('Файл — '+str(broken),format_diagnosis(diagnostic).splitlines())
+            self.assertEqual(known_folder(diagnostic['details']),broken.parent)
             self.assertEqual(broken.read_bytes(),b'{')
+
+    def test_multiple_corrupt_journals_list_only_the_damaged_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);book=root/'registry.xlsx';book.write_bytes(b'DEV ledger')
+            operations=root/'.vzmk-operations'
+            first=operations/'01-bad-seal'/'journal.json'
+            second=operations/'03-unknown-phase'/'journal.json'
+            waiting=operations/'02-waiting'/'journal.json'
+            terminal=operations/'04-complete'/'journal.json'
+            save(first,{'phase':'STARTED','seal':'invalid'})
+            core.journal_write(second,{'phase':'UNKNOWN'})
+            core.journal_write(waiting,{'project':'P','number':'7/2026','phase':'NEEDS_READBACK'})
+            core.journal_write(terminal,{'phase':'COMPLETE'})
+            paths=[book,first,second,waiting,terminal]
+            before={path:sha(path) for path in paths}
+            try:
+                core.pending(book)
+            except Stop as exc:
+                diagnostic=diagnose(exc,context={'file':str(book)})
+            else:
+                self.fail('Повреждённые журналы должны блокировать проверку')
+            self.assertEqual(diagnostic['details']['file'],str(first))
+            self.assertEqual(diagnostic['details']['damaged_journals'],[str(first),str(second)])
+            location=format_diagnosis(diagnostic).split('Где произошла ошибка\n',1)[1].split('\n\n',1)[0]
+            self.assertIn('Повреждённые журналы\n'+str(first)+'\n'+str(second),location)
+            self.assertNotIn(str(waiting),location)
+            self.assertNotIn(str(terminal),location)
+            self.assertIn(str(waiting),diagnostic['cause'])
+            self.assertEqual({path:sha(path) for path in paths},before)

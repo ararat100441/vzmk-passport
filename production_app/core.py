@@ -119,16 +119,18 @@ def pending(registry):
     for path in sorted(root.glob('*/journal.json')):
         try:state=journal_read(path)
         except Stop as exc:
-            damaged.append(str(exc))
+            damaged.append((path,str(exc)))
             continue
         if state['phase'] not in ('COMPLETE','ROLLED_BACK','ABORTED','COMPENSATED'):
             waiting.append((path,state))
     if damaged:
         # An unreadable journal cannot prove which shared books it protects.
+        journal_paths=[str(path) for path,_ in damaged]
+        messages=[message for _,message in damaged]
         for path,state in waiting:
-            damaged.append('Ожидает восстановления: '+str(state.get('project') or '')+' '
+            messages.append('Ожидает восстановления: '+str(state.get('project') or '')+' '
                            +str(state.get('number') or '')+' ('+state['phase']+'), '+str(path))
-        raise Stop('\n'.join(damaged))
+        raise Stop('\n'.join(messages),file=journal_paths[0],damaged_journals=journal_paths)
     return [path for path,_ in waiting]
 
 def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retention_confirmation=None):
