@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import date,datetime,timezone
 from uuid import uuid4
 from decimal import Decimal
+from stat import S_ISDIR
 import hashlib,os,shutil
 from copy import copy
 from passport_app.registry import read_registry,append_row
@@ -115,8 +116,27 @@ def training_guard(cfg):
 
 def pending(registry):
     root=safe(registry).parent/'.vzmk-operations'
+    directory=root
+    try:
+        try:
+            root.lstat()
+        except FileNotFoundError:
+            return []
+        journals=[]
+        # Check access to both levels explicitly. Globbing can skip unreadable
+        # directories and make unresolved transactions look absent.
+        for directory in sorted(root.iterdir()):
+            if not S_ISDIR(directory.stat().st_mode):
+                continue
+            journal=directory/'journal.json'
+            if journal in directory.iterdir():
+                journals.append(journal)
+    except OSError as exc:
+        raise Stop('Не удалось прочитать каталог операций; подготовка и запись остановлены: '
+                   +str(directory)+'; '+str(exc),diagnostic_code='JOURNAL',file=str(directory)) from exc
+
     waiting=[];damaged=[]
-    for path in sorted(root.glob('*/journal.json')):
+    for path in journals:
         try:state=journal_read(path)
         except Stop as exc:
             damaged.append((path,str(exc)))
