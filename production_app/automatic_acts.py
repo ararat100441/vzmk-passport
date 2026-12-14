@@ -7,9 +7,9 @@ The current UZK.xlsm supplies only planned inspected item quantities. It does
 not prove an actual inspection result. This module NEVER assigns defects,
 conclusion 'ГОДЕН', welders, inspection date or an evidence/protocol number.
 
-The single shared catalog is a read-only verified 'Профили.xlsx' built from
-accepted Stage4 rules. Do not silently fall back to an unapproved geometry,
-another standard, the first passport's historical measured outcome or DEV.
+Profile geometry uses the verified 'Профили.xlsx' and accepted Stage4 rules.
+An explicit round-pipe designation can supply its own dimensions when the
+workbook has no matching row. A designation alone does not establish a standard.
 """
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -36,6 +36,9 @@ PROFILE_HEADINGS=(
 DIMENSIONS={'h':4,'b':5,'b2':6,'s':7,'t':8,'D':9,'r':10,'R':15}
 PROFILE_READ_ERRORS=(Stop,OSError,BadZipFile,InvalidFileException,ParseError,XMLSyntaxError,KeyError,ValueError)
 ROUND_PIPE_RULE='КРУГЛАЯ_ТРУБА_КОЛЬЦО'
+ROUND_PIPE_DESIGNATION=re.compile(
+    r'(?:(?:труба\s*)?[Ø⌀∅ФΦD]\s*|круглая\s+труба\s*(?:[Ø⌀∅ФΦD]\s*)?)'
+    r'([0-9]+(?:[.,][0-9]+)?)\s*[×XХ*]\s*([0-9]+(?:[.,][0-9]+)?)',re.IGNORECASE)
 PI=Decimal('3.141592653589793238462643383')
 GEOMETRY_ORIGIN_LABELS={'REGISTRY':'Реестровый УЗК','MANUAL':'Ручной УЗК'}
 
@@ -50,6 +53,34 @@ def _decimal(value,what):
 
 def _string_decimal(n):
     return format(Decimal(str(n)).normalize(),'f')
+
+
+def round_pipe_dimensions(profile):
+    """Parse a single, explicitly round designation, without guessing its standard."""
+    match=ROUND_PIPE_DESIGNATION.fullmatch(str(profile or '').strip())
+    if match:
+        return tuple(Decimal(value.replace(',','.')) for value in match.groups())
+    return None
+
+
+def geometry_profile_key(profile):
+    dimensions=round_pipe_dimensions(profile)
+    return '×'.join(map(_string_decimal,dimensions)) if dimensions else normalize_profile(profile)
+
+
+def catalogue_round_pipe(known,profile):
+    return round_pipe_dimensions(profile) if not known.get(geometry_profile_key(profile)) else None
+
+
+def _round_pipe_geometry(diameter,wall):
+    diameter=_decimal(diameter,'наружного диаметра трубы')
+    wall=_decimal(wall,'толщины стенки трубы')
+    if 2*wall>=diameter:
+        raise Stop('УЗК: противоречивые размеры круглой трубы. Наружный диаметр должен быть больше двух толщин стенки.')
+    with localcontext() as context:
+        context.prec=max(context.prec,diameter.adjusted()+6)
+        length=(PI*diameter).quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
+    return {'status':'CALCULATED','rows':[{'L':length,'S':wall,'parts':['кольцевой шов']}]}
 
 
 def _geometry_identity(profile):
@@ -82,10 +113,11 @@ def _approved_rows(workbook):
             rule=ROUND_PIPE_RULE if row[2]=='Круглая труба' else row[14]
             if rule not in SUPPORTED_RULES and rule!=ROUND_PIPE_RULE:
                 continue  # No accepted UZK geometry rule for this profile.
-            if row[13]=='КОНФЛИКТ':
+            conflict=row[13]=='КОНФЛИКТ'
+            if conflict and rule!=ROUND_PIPE_RULE:
                 continue
             profile={
-                'key':normalize_profile(row[1]),
+                'key':geometry_profile_key(row[1]) if rule==ROUND_PIPE_RULE else normalize_profile(row[1]),
                 'family':row[2], 'standard':row[3],
                 'uzk_rule':rule,
                 'geometry':{
@@ -93,6 +125,7 @@ def _approved_rows(workbook):
                     if row[col] is not None
                 },
             }
+            if conflict:profile['conflict']=True
             index[profile['key']].append((n,profile))
         return dict(index)
     finally:w.close()
@@ -211,7 +244,8 @@ def standalone_geometry(row):
     if row.get('uzk_geometry_overrides') is not None:
         groups=geometry_overrides(row)
         return (groups.keys()=={'1'} and {'length_mm','thickness_mm'}<=groups['1'].keys()
-                and (not row.get('standard') or groups['1'].get('standalone')))
+                and (groups['1'].get('standalone') or
+                     (not row.get('standard') and round_pipe_dimensions(row.get('profile')) is None)))
     return has_manual_geometry(row)
 
 
@@ -287,7 +321,8 @@ def apply_length_multipliers(parts,rows,*,preserve_marks=()):
 
 
 def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=None,
-                                     approved_rows=None,manual_auto=False,verify_source=True):
+                                     approved_rows=None,manual_auto=False,verify_source=True,
+                                     project_assignments=None):
     """For every actually selected UZK mark: rows of independent S/L.
 
     No summation between marks. Repeated VOM rows of SAME mark are already
@@ -345,11 +380,16 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
             })
             continue
         try:
-            line,profile,calculated=_approved_geometry(mark,assigned,item.get('standard'),path,known)
+            designation=(project_assignments or {}).get(mark,{}).get('profile')
+            line,profile,calculated=_approved_geometry(mark,assigned,item.get('standard'),path,known,designation)
         except Stop as exc:
             if not manual_auto:
                 raise
             raise manual_geometry_issue(item,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
+        reference=({'path':str(path),'sha256':before,'sheet':'Профили','row':line,
+                    'standard':profile['standard'],'uzk_rule':profile['uzk_rule']} if line is not None else
+                   {'source':'PROJECT_CATALOG_PROFILE','designation':designation,'standard':None,
+                    'uzk_rule':ROUND_PIPE_RULE})
         groups=calculated['rows']
         if overrides.keys()-{str(i) for i in range(1,len(groups)+1)}:
             raise manual_geometry_issue(item,'Ручные размеры относятся к отсутствующей группе профиля.')
@@ -374,12 +414,7 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 'automatic_length_mm':_string_decimal(automatic_l),
                 'automatic_thickness_mm':_string_decimal(automatic_s),
                 **({'geometry_override':dict(override)} if override else {}),
-                'geometry_reference':{
-                    'path':str(path),'sha256':before,
-                    'sheet':'Профили','row':line,
-                    'standard':profile['standard'],
-                    'uzk_rule':profile['uzk_rule'],
-                },
+                'geometry_reference':reference,
             })
     if path and verify_source and sha(path)!=before:
         issue=Stop('УЗК: Профили.xlsx изменился во время расчёта.')
@@ -387,21 +422,33 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
     return output
 
 
-def _approved_geometry(mark, assigned, standard, path, known):
+def _approved_geometry(mark, assigned, standard, path, known, designation=None):
     if path is None:
         raise Stop('УЗК: для марки '+mark+' укажите L и S вручную или выберите профиль из Профили.xlsx.')
     if not isinstance(assigned,str) or not assigned.strip():
         raise Stop('УЗК: у выбранной марки '+mark+' не указан профиль в справочнике проекта.')
-    profile_key=normalize_profile(assigned)
-    candidates=[(line,p) for line,p in known.get(profile_key,[])
-                if profile_family_matches(assigned,p['family'])]
+    dimensions=round_pipe_dimensions(assigned)
+    profile_key=geometry_profile_key(assigned)
+    rows=known.get(profile_key,[])
+    standard=str(standard or '').strip()
+    if dimensions and not rows:
+        if standard:
+            raise Stop('УЗК: для марки '+mark+' не подтверждён указанный ГОСТ «'+standard+'».')
+        if round_pipe_dimensions(designation)!=dimensions:
+            raise Stop('УЗК: размеры круглой трубы '+assigned+' для марки '+mark+
+                       ' не подтверждены однозначным обозначением в справочнике марок объекта.')
+        return None,None,_round_pipe_geometry(*dimensions)
+    if dimensions and any(p.get('conflict') for _,p in rows):
+        raise Stop('УЗК: конфликт геометрии круглой трубы '+assigned+' (марка '+mark+') в Профили.xlsx.')
+    candidates=[(line,p) for line,p in rows
+                if not p.get('conflict') and profile_family_matches(assigned,p['family'])
+                and (not dimensions or p['family']=='Круглая труба')]
     # Stage4 accepted channel alias: [16П => 16П, but ONLY when its
     # profile is the unique unambiguous channel identity.
     if not candidates and profile_key.startswith('['):
         alt=known.get(profile_key[1:],[])
         if alt and all(p['family']=='Швеллер' for _,p in alt):
             candidates=alt
-    standard=str(standard or '').strip()
     if standard:
         candidates=[(line,p) for line,p in candidates if p['standard']==standard]
         # Repeated rows may collapse only when all dimensions, family and rule agree.
@@ -429,10 +476,12 @@ def _approved_geometry(mark, assigned, standard, path, known):
     try:
         if profile['uzk_rule']==ROUND_PIPE_RULE:
             from profiles_stage4.model import validate_geometry
-            dimensions=validate_geometry(profile['family'],profile['geometry'])
-            length=(PI*Decimal(str(dimensions['D']))).quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
-            calculated={'status':'CALCULATED',
-                        'rows':[{'L':length,'S':dimensions['s'],'parts':['кольцевой шов']}]}
+            checked=validate_geometry(profile['family'],profile['geometry'])
+            workbook_dimensions=tuple(Decimal(str(checked[field])) for field in ('D','s'))
+            if dimensions and dimensions!=workbook_dimensions:
+                raise Stop('УЗК: размеры круглой трубы '+assigned+' (марка '+mark+
+                           ') противоречат размерам в Профили.xlsx, строка '+str(line)+'.')
+            calculated=_round_pipe_geometry(*workbook_dimensions)
         else:
             calculated=calculate_uzk({'status':'FOUND','profile':profile})
     except ProfileError as exc:
@@ -444,8 +493,11 @@ def _approved_geometry(mark, assigned, standard, path, known):
 
 
 def profile_standards(path,assigned):
-    known=_approved_rows(Path(path));key=normalize_profile(assigned)
-    found=[(line,p) for line,p in known.get(key,[]) if profile_family_matches(assigned,p['family'])]
+    known=_approved_rows(Path(path));key=geometry_profile_key(assigned)
+    explicit_round=round_pipe_dimensions(assigned) is not None
+    found=[(line,p) for line,p in known.get(key,[]) if not p.get('conflict')
+           and profile_family_matches(assigned,p['family'])
+           and (not explicit_round or p['family']=='Круглая труба')]
     if not found and key.startswith('['):
         found=[x for x in known.get(key[1:],[]) if x[1]['family']=='Швеллер']
     return list(dict.fromkeys(p['standard'] for _,p in found))

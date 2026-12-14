@@ -277,7 +277,7 @@ def prepare_draft(cfg,project,number,vom,facts=None,new=True):
         geometry=current_geometry_source(cfg,registry_geometry,manual_geometry)
         geometry_pin=(cfg.get('profiles_workbook_sha256') or sha(geometry)) if geometry else None
         design=calculate_current_geometry(v,registry_geometry,manual_geometry,geometry,
-                                          expected_sha=geometry_pin,
+                                          expected_sha=geometry_pin,project_assignments=assigned,
                                           **manual_geometry_options(geometry,cfg,project,manual_geometry,
                                                                     expected_sha=geometry_pin))
         design=apply_length_multipliers(design,rows)

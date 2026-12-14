@@ -236,7 +236,7 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
                   historical_uzk)
     from .automatic_acts import (current_geometry_source,calculate_design_characteristics,calculate_current_geometry,
                                  current_geometry_inputs,apply_length_multipliers,has_manual_geometry,
-                                 length_multiplier)
+                                 length_multiplier,round_pipe_dimensions)
     geometry_facts=facts
     facts.pop('uzk_retained_design',None)
     facts.pop('uzk_retained_marks',None)
@@ -277,6 +277,11 @@ def plan(cfg,project,number,vom,facts,new,amend=False,amendment_rows=None,retent
             profile_geometry_sha=sha(profile_geometry_source)
         design_vom=geometry_vom if amend else v
         options={'expected_sha':cfg.get('profiles_workbook_sha256') or profile_geometry_sha} if profile_geometry_source else {}
+        pipe_marks=[row['mark'] for row in geometry_facts['marks']
+                    if row['uzk_quantity'] not in (0,'0') and round_pipe_dimensions(row.get('profile'))]
+        if pipe_marks and profile.get('catalog'):
+            from .catalog_assignments import current_assignments
+            options['project_assignments']=current_assignments(profile['catalog'],profile['catalog_sha256'],pipe_marks)
         if shared_uzk is not None:
             from .geometry_selection import manual_geometry_options
             options.update(manual_geometry_options(profile_geometry_source,cfg,project,manual_geometry,

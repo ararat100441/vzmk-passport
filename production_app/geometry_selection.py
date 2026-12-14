@@ -7,7 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 from profiles_stage4.model import normalize_profile,profile_family_matches
 from .automatic_acts import (_approved_rows,geometry_workbook_issue,manual_geometry_issue,
-                             PROFILE_READ_ERRORS,requires_geometry_catalog)
+                             PROFILE_READ_ERRORS,requires_geometry_catalog,catalogue_round_pipe,
+                             geometry_profile_key,round_pipe_dimensions)
 from .storage import Stop,sha
 
 
@@ -36,30 +37,38 @@ class GeometrySelection:
         self.legacy=self.cfg.get('geometry_choices',{}).get(project,{})
 
     def key(self,profile):
-        key=normalize_profile(profile)
+        key=geometry_profile_key(profile)
         if key not in self.known and key.startswith('['):
             rows=self.known.get(key[1:],[])
             if rows and all(p['family']=='Швеллер' for _,p in rows):key=key[1:]
         return key
 
     def options(self,profile):
+        explicit_round=round_pipe_dimensions(profile) is not None
         return list(dict.fromkeys(p['standard'] for _,p in self.known.get(self.key(profile),[])
-                                  if p['standard'] and profile_family_matches(profile,p['family'])))
+                                  if p['standard'] and not p.get('conflict')
+                                  and (not explicit_round or p['family']=='Круглая труба')
+                                  and profile_family_matches(profile,p['family'])))
 
     def confirmed_standard(self,mark,profile):
         key=self.key(profile)
+        legacy_key=normalize_profile(profile)
         exception=self.exceptions.get(mark,{})
-        chosen=exception.get('standard') if exception.get('profile')==key else None
-        return chosen or self.legacy.get(mark) or self.shared.get(key)
+        chosen=exception.get('standard') if exception.get('profile') in (key,legacy_key) else None
+        return chosen or self.legacy.get(mark) or self.shared.get(key) or self.shared.get(legacy_key)
 
     def resolve(self,mark,profile,*,saved_standard='',allow_default=True):
         if not str(profile or '').strip():return ''  # no invented profile
         options=self.options(profile)
-        if not options:raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
         chosen=self.confirmed_standard(mark,profile) or saved_standard
+        if not options:
+            if not chosen and catalogue_round_pipe(self.known,profile):
+                return ''
+            raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
         if chosen and chosen not in options:
             raise Stop('Изменился источник Профили.xlsx: сохранённый ГОСТ «'+chosen+
                        '» для профиля '+profile+' (марка '+mark+') больше недопустим. Проверьте источник и явно выберите ГОСТ заново.')
+        allow_default=allow_default and round_pipe_dimensions(profile) is None
         return chosen or (options[0] if allow_default or len(options)==1 else '')
 
     def manual_standard(self,row,*,require_choice=True):
@@ -67,9 +76,11 @@ class GeometrySelection:
         mark=row['mark']
         profile=str(row.get('profile') or '').strip()
         options=self.options(profile) if profile else []
-        if not options:
-            raise manual_geometry_issue(row,'Нет применимого ГОСТ / НД в утверждённом Профили.xlsx.')
         chosen=self.confirmed_standard(mark,profile)
+        if not options:
+            if not chosen and catalogue_round_pipe(self.known,profile):
+                return ''
+            raise manual_geometry_issue(row,'Нет применимого ГОСТ / НД в утверждённом Профили.xlsx.')
         if chosen in options:
             return chosen
         if not chosen and len(options)==1:

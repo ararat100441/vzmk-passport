@@ -1291,7 +1291,7 @@ class App:
         from .automatic_acts import (calculate_design_characteristics,find_approved_geometry,current_geometry_inputs,
                                      apply_length_multipliers,length_multiplier,geometry_overrides,
                                      geometry_workbook_issue,requires_geometry_catalog,
-                                     PROFILE_READ_ERRORS,_manual_dimension)
+                                     PROFILE_READ_ERRORS,_manual_dimension,catalogue_round_pipe)
         from .geometry_selection import GeometrySelection,geometry_choice_input
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
@@ -1355,7 +1355,7 @@ class App:
                             confirmed=available.manual_standard(manual[0],require_choice=False)
                             if not uses_registry:
                                 vals[4]=confirmed
-                            if not confirmed:
+                            if not confirmed and not catalogue_round_pipe(available.known,row['profile']):
                                 note=f"{row['mark']} ({row['profile']}): выберите ГОСТ для ручного УЗК."
                                 if uses_registry:
                                     note+=f' «{vals[4]}» показан для реестровой части.'
@@ -1368,7 +1368,7 @@ class App:
                 text=('Новый УЗК не назначен.' if self.adding_marks()
                       else 'План УЗК — 0. ГОСТ / НД для расчёта УЗК не требуется.')
             if any(row.get('manual_limit') for row in uzk_plan.values()):
-                text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. При пустых L и S геометрия берётся из Профили.xlsx.'
+                text+='\nУЗК, шт: двойной щелчок для ручного назначения в пределах ВОМ. Явное обозначение круглой трубы в справочнике марки позволяет рассчитать L и S без строки в Профили.xlsx.'
             if positive and self.adding_marks():
                 text+='\nПри корректировке L и S в таблице относятся к добавляемому контролю.'
             if pending:text+='\n'+'\n'.join(pending)
@@ -1417,12 +1417,14 @@ class App:
                                          'uzk_design':saved['uzk_retained_design']},uzk_plan):
                 retained_by_mark[part['mark']].append(part)
         shown={}
+        pipe_assignments=None
 
         def active_allocations(row):
             return [allocation[0] for allocation in current_geometry_inputs([row],uzk_plan)
                     if allocation[0]['uzk_quantity']]
 
         def calculate_groups(row,allocation):
+            nonlocal pipe_assignments
             needs_source=requires_geometry_catalog([allocation])
             auto=geometry_selection() if needs_source else None
             manual=allocation['control_source']=='MANUAL'
@@ -1430,10 +1432,17 @@ class App:
                 raise geometry_workbook_issue(allocation,geometry_path or self.cfg.get('profiles_workbook'),selection_error)
             if auto and manual:
                 auto.apply_manual_standards([allocation])
+            if auto and catalogue_round_pipe(auto.known,allocation['profile']) and pipe_assignments is None:
+                from .catalog_assignments import current_assignments
+                project=self.project.get()
+                profile=model.profile(self.cfg,project)
+                pipe_assignments=(current_assignments(profile['catalog'],profile['catalog_sha256'],uzk_plan)
+                                  if profile.get('catalog') else {})
             parts=calculate_design_characteristics(
                 replace(v,rows=tuple(rows_by_mark[row['mark']])),{'marks':[allocation]},
                 auto.path if auto else None,expected_sha=auto.pin if auto else None,
-                approved_rows=auto.known if auto else None,manual_auto=manual,verify_source=False)
+                approved_rows=auto.known if auto else None,manual_auto=manual,verify_source=False,
+                project_assignments=pipe_assignments)
             return apply_length_multipliers(parts,[row])
 
         def raw_dimension(row,origin,index,key,part):
