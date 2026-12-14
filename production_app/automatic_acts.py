@@ -80,7 +80,8 @@ def _round_pipe_geometry(diameter,wall):
     with localcontext() as context:
         context.prec=max(context.prec,diameter.adjusted()+6)
         length=(PI*diameter).quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
-    return {'status':'CALCULATED','rows':[{'L':length,'S':wall,'parts':['кольцевой шов']}]}
+    return {'status':'CALCULATED','diameter_mm':diameter,
+            'rows':[{'L':length,'S':wall,'parts':['кольцевой шов']}]}
 
 
 def _geometry_identity(profile):
@@ -208,19 +209,31 @@ def geometry_workbook_issue(row,path,error):
                 technical_error=f'{type(error).__name__}: {error}')
 
 
-def _manual_dimension(row,key,label):
+def _manual_dimension(row,key,label,*,diameter=None):
     value=row.get(key)
     raw='' if value is None else str(value).strip()
     if not raw:
         raise manual_geometry_issue(row,f'Для ручных размеров отсутствует {label} (мм).',fields=label)
-    if not re.fullmatch(r'\+?\d+(?:[.,]\d+)?',raw):
+    numeric=re.fullmatch(r'\+?\d+(?:[.,]\d+)?',raw)
+    decimal_text=raw.replace(',','.')
+    if diameter is not None:
+        with localcontext() as context:
+            context.prec=max(context.prec,len(diameter.as_tuple().digits)+1)
+            if not numeric or not 0<Decimal(decimal_text)<diameter/2:
+                shown_diameter=_string_decimal(diameter).replace('.',',')
+                raise Stop(f'УЗК: марка {row["mark"]}, круглая труба, D = {shown_diameter} мм, '
+                           f'введено {label} = {raw} мм. Требуется 0 < 2 × {label} < D.',
+                           diagnostic_code='GEOMETRY',mark=row['mark'],geometry_fields=label)
+    if not numeric:
         raise Stop('УЗК: для марки '+row['mark']+' введите положительное число '+label+' в мм.')
-    return _decimal(raw.replace(',','.'),label+' марки '+row['mark'])
+    return _decimal(decimal_text,label+' марки '+row['mark'])
 
 
 def manual_dimensions(row):
+    dimensions=round_pipe_dimensions(row.get('profile'))
     return (_manual_dimension(row,'uzk_length_mm','L'),
-            _manual_dimension(row,'uzk_thickness_mm','S'))
+            _manual_dimension(row,'uzk_thickness_mm','S1' if dimensions else 'S',
+                              diameter=dimensions[0] if dimensions else None))
 
 
 def geometry_overrides(row):
@@ -365,8 +378,10 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
         overrides=geometry_overrides(item)
         if standalone_geometry(item):
             if overrides:
+                dimensions=round_pipe_dimensions(assigned)
                 length=_manual_dimension(overrides['1']|{'mark':mark},'length_mm','L1')
-                thickness=_manual_dimension(overrides['1']|{'mark':mark},'thickness_mm','S1')
+                thickness=_manual_dimension(overrides['1']|{'mark':mark},'thickness_mm','S1',
+                                            diameter=dimensions[0] if dimensions else None)
             else:
                 length,thickness=manual_dimensions(item)
             settings=frequency_angle(thickness)
@@ -398,7 +413,8 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
             automatic_l=_decimal(_decimal(part['L'],'L профиля '+assigned)*quantity,'L профиля '+assigned)
             override=overrides.get(str(index),{})
             values=override|{'mark':mark}
-            s=_manual_dimension(values,'thickness_mm','S'+str(index)) if 'thickness_mm' in override else automatic_s
+            s=(_manual_dimension(values,'thickness_mm','S'+str(index),diameter=calculated.get('diameter_mm'))
+               if 'thickness_mm' in override else automatic_s)
             l=_manual_dimension(values,'length_mm','L'+str(index)) if 'length_mm' in override else automatic_l
             settings=frequency_angle(s)
             output.append({

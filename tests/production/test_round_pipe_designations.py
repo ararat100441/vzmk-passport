@@ -116,3 +116,31 @@ def test_fallback_does_not_hide_workbook_conflicts_or_confirm_a_standard(tmp_pat
     row = {'mark': 'M', 'profile': 'Труба Ø89×5', 'standard': standard, 'uzk_quantity': 1}
     with pytest.raises(Stop, match=match):
         calculate(path, row, registered=1)
+
+
+@pytest.mark.parametrize('registered,origin', [(1, 'REGISTRY'), (0, 'MANUAL')])
+@pytest.mark.parametrize('source', ['designation', 'workbook', 'standalone', 'legacy'])
+def test_round_pipe_wall_override_uses_strict_diameter_limit(tmp_path, registered, origin, source):
+    path = profiles(tmp_path, *([pipe_row('89×5', 'НД-2', 89, 5)] if source == 'workbook' else []))
+    row = {'mark': 'M-89', 'profile': '89×5' if source == 'workbook' else 'Труба Ø89×5',
+           'standard': 'НД-2' if source == 'workbook' else '', 'uzk_quantity': 1,
+           'uzk_manual_requested': 1 - registered, 'uzk_length_multiplier': 2}
+    for thickness in ('45', '44,5', '0', '-1', '44,49'):
+        if source == 'legacy':
+            row.update(uzk_length_mm='100', uzk_thickness_mm=thickness)
+        else:
+            override = {'thickness_mm': thickness, 'length_mm': '100'}
+            if source == 'standalone':
+                override['standalone'] = True
+            row['uzk_geometry_overrides'] = {origin: {'1': override}}
+        if thickness == '44,49':
+            [part] = calculate(path, row, registered)
+            assert (part['length_mm'], part['thickness_mm'], part['control_source']) == ('200', '44.49', origin)
+        else:
+            with pytest.raises(Stop, match=r'марка M-89.*D = 89 мм.*S1 = '+thickness+r' мм'):
+                calculate(path, row, registered)
+    row.pop('uzk_thickness_mm', None)
+    row.pop('uzk_length_mm', None)
+    row['uzk_geometry_overrides'] = {}
+    [part] = calculate(path, row, registered)
+    assert (part['thickness_mm'], part['length_mm']) == ('5', '559.204')
