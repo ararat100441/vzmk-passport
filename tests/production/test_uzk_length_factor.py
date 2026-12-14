@@ -67,5 +67,5 @@ class UzkGeometry(TestCase):
         self.assertEqual(second, first)
         row, = native_rows({'marks': marks, 'uzk_design': second, 'uzk_details': details})
         self.assertEqual(row[1].splitlines(), [
-            'Швеллер 16П; 2 шт.', 'L=320х5 мм', 'L=256х8,4 мм', 'L=402х10 мм',
+            'Швеллер 16П; 2 шт.', 'L=320,00х5 мм', 'L=256,00х8,4 мм', 'L=402,00х10 мм',
         ])

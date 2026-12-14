@@ -1291,7 +1291,7 @@ class App:
         from .automatic_acts import (calculate_design_characteristics,find_approved_geometry,current_geometry_inputs,
                                      apply_length_multipliers,length_multiplier,geometry_overrides,
                                      geometry_workbook_issue,requires_geometry_catalog,
-                                     PROFILE_READ_ERRORS,_manual_dimension,catalogue_round_pipe)
+                                     PROFILE_READ_ERRORS,_manual_dimension,round_pipe_dimensions,format_uzk_length)
         from .geometry_selection import GeometrySelection,geometry_choice_input
         def row_facts(item):
             row=dict(zip(cols,grid.item(item,'values')))
@@ -1355,14 +1355,14 @@ class App:
                             confirmed=available.manual_standard(manual[0],require_choice=False)
                             if not uses_registry:
                                 vals[4]=confirmed
-                            if not confirmed and not catalogue_round_pipe(available.known,row['profile']):
+                            if not confirmed and not round_pipe_dimensions(row['profile']):
                                 note=f"{row['mark']} ({row['profile']}): выберите ГОСТ для ручного УЗК."
                                 if uses_registry:
                                     note+=f' «{vals[4]}» показан для реестровой части.'
                                 pending.append(note)
                 except Stop as exc:errors.append(str(exc))
                 grid.item(item,values=vals)
-            text=('Проверьте ГОСТ / НД по проекту. При нескольких вариантах для ручного УЗК выберите ГОСТ. '
+            text=('Проверьте ГОСТ / НД по проекту. Для круглой трубы с несколькими стандартами подтвердите ГОСТ перед выпуском. '
                   'Двойной щелчок по размеру открывает значение до умножения. Очистите поле для автоподбора.')
             if not positive:
                 text=('Новый УЗК не назначен.' if self.adding_marks()
@@ -1432,7 +1432,7 @@ class App:
                 raise geometry_workbook_issue(allocation,geometry_path or self.cfg.get('profiles_workbook'),selection_error)
             if auto and manual:
                 auto.apply_manual_standards([allocation])
-            if auto and catalogue_round_pipe(auto.known,allocation['profile']) and pipe_assignments is None:
+            if auto and round_pipe_dimensions(allocation['profile']) and pipe_assignments is None:
                 from .catalog_assignments import current_assignments
                 project=self.project.get()
                 profile=model.profile(self.cfg,project)
@@ -1498,6 +1498,8 @@ class App:
                 index=pos//2+1
                 key='length_mm' if pos%2==0 else 'thickness_mm'
                 value=parts[index-1][key] if index<=len(parts) else ''
+                if key=='length_mm' and value:
+                    value=format_uzk_length(value)
                 if origin and not parts:
                     value=raw_dimension(row,origin,index,key,{})
                 grid.set(item,column,str(value).replace('.',','))
@@ -1555,15 +1557,16 @@ class App:
                     indices=set(range(1,len(parts)+1))|{int(index) for index in overrides}|{1}
                     for index in sorted(indices):
                         part=parts[index-1] if index<=len(parts) else {}
-                        dims=[part.get(key) or raw_dimension(row,origin,index,key,part)
-                              for key in ('length_mm','thickness_mm')]
+                        length=(format_uzk_length(part['length_mm']) if part else
+                                raw_dimension(row,origin,index,'length_mm',part))
+                        thickness=part.get('thickness_mm') or raw_dimension(row,origin,index,'thickness_mm',part)
                         child=groups_grid.insert('','end',values=(GEOMETRY_ORIGIN_LABELS[origin],index,
-                            *(str(value).replace('.',',') for value in dims)))
+                            str(length).replace('.',','),str(thickness).replace('.',',')))
                         group_rows[child]=(origin,index,part)
                 for part in retained_by_mark.get(mark,[]):
                     label='Учтённый · '+GEOMETRY_ORIGIN_LABELS[part.get('control_source','REGISTRY')]
                     groups_grid.insert('','end',values=(label,part.get('geometry_group',''),
-                                                       part['length_mm'].replace('.',','),part['thickness_mm'].replace('.',',')))
+                                                       format_uzk_length(part['length_mm']),part['thickness_mm'].replace('.',',')))
                 status.configure(text='\n'.join(errors))
             def edit_value(child,col):
                 origin,index,part=group_rows[child]

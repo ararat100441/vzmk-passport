@@ -599,6 +599,8 @@ def preview(path):
 def confirm(path,responsible,reviewed,approved=False,current_control=False,direct_issue=False,
             replace_edited_documents=False,confirmed_control_dates=False):
     d=load_plan(path);run=Path(d['run']);verified=read(run/'verified.json')
+    from .automatic_acts import require_release_geometry_standards
+    require_release_geometry_standards(d['facts'],training=d['cfg'].get('training',False))
     if responsible!=d['facts']['responsible'] or not (reviewed is True or direct_issue is True):
         raise Stop('Подтвердите ответственного и разрешение на выпуск.')
     if direct_issue:
@@ -675,6 +677,8 @@ def check_release_graphics(outputs):
 
 def release(path):
     d=load_plan(path);run=Path(d['run']);prepared=read(run/'prepared.json');verified=read(run/'verified.json');confirmation=read(run/'confirmation.json')
+    from .automatic_acts import require_release_geometry_standards
+    require_release_geometry_standards(d['facts'],training=d['cfg'].get('training',False))
     if confirmation['plan_seal']!=d['seal'] or confirmation['verified_sha256']!=sha(run/'verified.json'):raise Stop('Нет подтверждения.')
     if d.get('date_change'):
         from .date_change import require_owner_confirmation

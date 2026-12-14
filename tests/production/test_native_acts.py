@@ -50,7 +50,7 @@ class NativeActs(unittest.TestCase):
     def test_draft_contains_design_but_no_implied_pass_or_date(self):
         f=facts();f.pop('uzk_details');row=native_rows(f,draft=True)[0]
         self.assertEqual(row[0],'A');self.assertIn('8 шт.',row[1])
-        self.assertIn('L=1280х5 мм',row[1]);self.assertIn('L=1024х8,4 мм',row[1])
+        self.assertIn('L=1280,00х5 мм',row[1]);self.assertIn('L=1024,00х8,4 мм',row[1])
         self.assertEqual([row[i] for i in (2,3,6,7)],['НЕТ ДАННЫХ']*4)
 
     def test_second_vik_act_has_explicit_page_start_after_clearing(self):

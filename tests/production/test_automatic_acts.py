@@ -3,6 +3,7 @@
 Synthetic sheets represent the real 16П profile (ГОСТ 8240-97):
 h=160, b=64, s=5, t=8.4. VOM/shipment quantities independent per mark.
 """
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -117,7 +118,8 @@ class AutomaticActs(unittest.TestCase):
         for item in data:
             for field in ('welders','conclusion','defects','basis','date'):
                 self.assertNotIn(field,item)
-            dimensions='L='+item['length_mm'].replace('.',',')+'х'+item['thickness_mm'].replace('.',',')+' мм'
+            length=format(Decimal(item['length_mm']),'.2f').replace('.',',')
+            dimensions='L='+length+'х'+item['thickness_mm'].replace('.',',')+' мм'
             self.assertEqual(joint_text(item),'Профиль '+item['profile']+'; '+'/'.join(item['segments'])+'; '+dimensions)
 
     def test_missing_accepted_profile_source_refused(self):

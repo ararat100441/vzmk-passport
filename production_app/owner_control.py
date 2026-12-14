@@ -27,11 +27,12 @@ def statement_for(facts):
 
 
 def retention_statement(scope):
+    from .automatic_acts import format_uzk_length
     lines=[f"Подтверждаю, что в оставшейся отгрузке «{scope['project']}» №{scope['number']} "
            "присутствуют все указанные ниже изделия с ранее выполненным реестровым УЗК. "
            "Геометрия этого контроля сохраняется."]
     for row in scope['marks']:
-        parts=', '.join(f"{'/'.join(part['segments'])} {part['length_mm']}×{part['thickness_mm']} мм"
+        parts=', '.join(f"{'/'.join(part['segments'])} {format_uzk_length(part['length_mm'])}×{part['thickness_mm']} мм"
                         for part in row['geometry'])
         lines.append(f"{row['mark']}: {row['before']} → {row['kept']} шт., "
                      f"УЗК сохранён для {row['registry_quantity']} шт. ({parts}). Списание и возврат — 0.")

@@ -8,8 +8,8 @@ not prove an actual inspection result. This module NEVER assigns defects,
 conclusion 'ГОДЕН', welders, inspection date or an evidence/protocol number.
 
 Profile geometry uses the verified 'Профили.xlsx' and accepted Stage4 rules.
-An explicit round-pipe designation can supply its own dimensions when the
-workbook has no matching row. A designation alone does not establish a standard.
+An explicit round-pipe designation supplies dimensions independently of the
+standard, while matching workbook rows must agree with those dimensions.
 """
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -24,7 +24,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from profiles_stage4.model import (
     normalize_profile,calculate_uzk,ProfileError,
-    SUPPORTED_RULES,frequency_angle,profile_family_matches,
+    SUPPORTED_RULES,frequency_angle,profile_family_matches,validate_geometry,
 )
 from .storage import Stop,sha,safe
 from .shipment_input import EXCEL_MAX,EXCEL_MIN
@@ -68,18 +68,12 @@ def geometry_profile_key(profile):
     return '×'.join(map(_string_decimal,dimensions)) if dimensions else normalize_profile(profile)
 
 
-def catalogue_round_pipe(known,profile):
-    return round_pipe_dimensions(profile) if not known.get(geometry_profile_key(profile)) else None
-
-
 def _round_pipe_geometry(diameter,wall):
     diameter=_decimal(diameter,'наружного диаметра трубы')
     wall=_decimal(wall,'толщины стенки трубы')
     if 2*wall>=diameter:
         raise Stop('УЗК: противоречивые размеры круглой трубы. Наружный диаметр должен быть больше двух толщин стенки.')
-    with localcontext() as context:
-        context.prec=max(context.prec,diameter.adjusted()+6)
-        length=(PI*diameter).quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
+    length=_multiply_lengths(PI,diameter)
     return {'status':'CALCULATED','diameter_mm':diameter,
             'rows':[{'L':length,'S':wall,'parts':['кольцевой шов']}]}
 
@@ -326,11 +320,20 @@ def apply_length_multipliers(parts,rows,*,preserve_marks=()):
         original=part.get('base_length_mm',part['length_mm'])
         factor=factors[part['mark']]
         raw=_decimal(original,'L марки '+part['mark'])
-        with localcontext() as context:
-            context.prec=max(context.prec,len(raw.as_tuple().digits)+len(str(factor)))
-            length=_string_decimal(_decimal(raw*factor,'итоговая L марки '+part['mark']))
+        length=_length_text(_decimal(_multiply_lengths(raw,Decimal(factor)),'итоговая L марки '+part['mark']))
         result.append({**part,'base_length_mm':original,'length_multiplier':factor,'length_mm':length})
     return result
+
+
+def _multiply_lengths(value,factor):
+    with localcontext() as context:
+        context.prec=max(context.prec,len(value.as_tuple().digits)+len(factor.as_tuple().digits))
+        return value*factor
+
+
+def _length_text(value):
+    plain=format(value,'f')
+    return plain.rstrip('0').rstrip('.') if '.' in plain else plain
 
 
 def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=None,
@@ -387,7 +390,7 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
             settings=frequency_angle(thickness)
             output.append({
                 'mark':mark, 'profile':str(assigned or ''), 'quantity':int(quantity),
-                'length_mm':_string_decimal(length), 'thickness_mm':_string_decimal(thickness),
+                'length_mm':_length_text(length), 'thickness_mm':_string_decimal(thickness),
                 'segments':(), 'frequency_mhz':str(settings['frequency_mhz']),
                 'angle_deg':str(settings['angle_degrees']),
                 'geometry_reference':{'source':'MANUAL'},
@@ -403,14 +406,17 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
             raise manual_geometry_issue(item,'Невозможно рассчитать L и S (мм). '+str(exc)) from exc
         reference=({'path':str(path),'sha256':before,'sheet':'Профили','row':line,
                     'standard':profile['standard'],'uzk_rule':profile['uzk_rule']} if line is not None else
-                   {'source':'PROJECT_CATALOG_PROFILE','designation':designation,'standard':None,
+                   {'source':'PROJECT_CATALOG_PROFILE','designation':designation or assigned,'standard':None,
                     'uzk_rule':ROUND_PIPE_RULE})
+        if line is None and 'applicable_standards' in calculated:
+            reference['applicable_standards']=calculated['applicable_standards']
         groups=calculated['rows']
         if overrides.keys()-{str(i) for i in range(1,len(groups)+1)}:
             raise manual_geometry_issue(item,'Ручные размеры относятся к отсутствующей группе профиля.')
         for index,part in enumerate(groups,1):
             automatic_s=_decimal(part['S'],'S профиля '+assigned)
-            automatic_l=_decimal(_decimal(part['L'],'L профиля '+assigned)*quantity,'L профиля '+assigned)
+            one_item=_decimal(part['L'],'L профиля '+assigned)
+            automatic_l=_decimal(_multiply_lengths(one_item,quantity),'L профиля '+assigned)
             override=overrides.get(str(index),{})
             values=override|{'mark':mark}
             s=(_manual_dimension(values,'thickness_mm','S'+str(index),diameter=calculated.get('diameter_mm'))
@@ -422,12 +428,12 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
                 'profile':str(assigned),
                 'quantity':int(quantity),
                 'thickness_mm':_string_decimal(s),
-                'length_mm':_string_decimal(l),
+                'length_mm':_length_text(l),
                 'segments':tuple(part['parts']),
                 'frequency_mhz':str(settings['frequency_mhz']),
                 'angle_deg':str(settings['angle_degrees']),
                 'geometry_group':index,
-                'automatic_length_mm':_string_decimal(automatic_l),
+                'automatic_length_mm':_length_text(automatic_l),
                 'automatic_thickness_mm':_string_decimal(automatic_s),
                 **({'geometry_override':dict(override)} if override else {}),
                 'geometry_reference':reference,
@@ -436,6 +442,35 @@ def calculate_design_characteristics(vom,facts,profile_workbook,*,expected_sha=N
         issue=Stop('УЗК: Профили.xlsx изменился во время расчёта.')
         raise source_issue(issue) if manual_auto else issue
     return output
+
+
+def _round_pipe_from_designation(mark,assigned,standard,rows,dimensions,designation):
+    if (not rows or designation is not None) and round_pipe_dimensions(designation)!=dimensions:
+        raise Stop('УЗК: размеры круглой трубы '+assigned+' для марки '+mark+
+                   ' не подтверждены однозначным обозначением в справочнике марок объекта.')
+    if any(row.get('conflict') for _,row in rows):
+        raise Stop('УЗК: конфликт геометрии круглой трубы '+assigned+' (марка '+mark+') в Профили.xlsx.')
+    candidates=[(line,row) for line,row in rows if row['family']=='Круглая труба']
+    if rows and not candidates:
+        raise Stop('УЗК: для марки '+mark+' профиль '+assigned+' не имеет подтверждённой геометрии круглой трубы.')
+    for line,row in candidates:
+        try:
+            checked=validate_geometry(row['family'],row['geometry'])
+        except ProfileError as exc:
+            raise Stop('УЗК: неверная геометрия '+assigned+' в Профили.xlsx, строка '+str(line)+': '+str(exc)+'.') from exc
+        if dimensions!=tuple(Decimal(str(checked[field])) for field in ('D','s')):
+            raise Stop('УЗК: размеры круглой трубы '+assigned+' (марка '+mark+
+                       ') противоречат размерам в Профили.xlsx, строка '+str(line)+'.')
+    calculated=_round_pipe_geometry(*dimensions)
+    if standard:
+        for line,row in candidates:
+            if row['standard']==standard:
+                return line,row,calculated
+        raise Stop('УЗК: для марки '+mark+' не подтверждён указанный ГОСТ «'+standard+'».')
+    if candidates:
+        calculated['applicable_standards']=tuple(dict.fromkeys(
+            row['standard'] for _,row in candidates if row['standard']))
+    return None,None,calculated
 
 
 def _approved_geometry(mark, assigned, standard, path, known, designation=None):
@@ -447,18 +482,10 @@ def _approved_geometry(mark, assigned, standard, path, known, designation=None):
     profile_key=geometry_profile_key(assigned)
     rows=known.get(profile_key,[])
     standard=str(standard or '').strip()
-    if dimensions and not rows:
-        if standard:
-            raise Stop('УЗК: для марки '+mark+' не подтверждён указанный ГОСТ «'+standard+'».')
-        if round_pipe_dimensions(designation)!=dimensions:
-            raise Stop('УЗК: размеры круглой трубы '+assigned+' для марки '+mark+
-                       ' не подтверждены однозначным обозначением в справочнике марок объекта.')
-        return None,None,_round_pipe_geometry(*dimensions)
-    if dimensions and any(p.get('conflict') for _,p in rows):
-        raise Stop('УЗК: конфликт геометрии круглой трубы '+assigned+' (марка '+mark+') в Профили.xlsx.')
+    if dimensions:
+        return _round_pipe_from_designation(mark,assigned,standard,rows,dimensions,designation)
     candidates=[(line,p) for line,p in rows
-                if not p.get('conflict') and profile_family_matches(assigned,p['family'])
-                and (not dimensions or p['family']=='Круглая труба')]
+                if not p.get('conflict') and profile_family_matches(assigned,p['family'])]
     # Stage4 accepted channel alias: [16П => 16П, but ONLY when its
     # profile is the unique unambiguous channel identity.
     if not candidates and profile_key.startswith('['):
@@ -491,15 +518,11 @@ def _approved_geometry(mark, assigned, standard, path, known, designation=None):
         raise Stop('УЗК: не определён применимый ГОСТ / НД для марки '+mark+'.')
     try:
         if profile['uzk_rule']==ROUND_PIPE_RULE:
-            from profiles_stage4.model import validate_geometry
             checked=validate_geometry(profile['family'],profile['geometry'])
             workbook_dimensions=tuple(Decimal(str(checked[field])) for field in ('D','s'))
-            if dimensions and dimensions!=workbook_dimensions:
-                raise Stop('УЗК: размеры круглой трубы '+assigned+' (марка '+mark+
-                           ') противоречат размерам в Профили.xlsx, строка '+str(line)+'.')
             calculated=_round_pipe_geometry(*workbook_dimensions)
         else:
-            calculated=calculate_uzk({'status':'FOUND','profile':profile})
+            calculated=calculate_uzk({'status':'FOUND','profile':profile},exact_lengths=True)
     except ProfileError as exc:
         raise Stop('УЗК: неверная геометрия '+assigned+
                    ' в Профили.xlsx, строка '+str(line)+': '+str(exc)) from exc
@@ -519,8 +542,29 @@ def profile_standards(path,assigned):
     return list(dict.fromkeys(p['standard'] for _,p in found))
 
 
+def format_uzk_length(length):
+    value=Decimal(str(length).replace(',','.'))
+    with localcontext() as context:
+        context.prec=max(context.prec,value.adjusted()+4)
+        return format(value.quantize(Decimal('.01'),rounding=ROUND_HALF_UP),'f').replace('.',',')
+
+
+def require_release_geometry_standards(facts,*,training):
+    if training:
+        return
+    for part in facts.get('uzk_design',()):
+        reference=part.get('geometry_reference',{})
+        options=reference.get('applicable_standards')
+        if options is not None and len(options)!=1 and not reference.get('standard'):
+            reason=('Подтвердите ГОСТ / НД из вариантов: '+', '.join(options)+'.' if options
+                    else 'В утверждённой строке профиля отсутствует ГОСТ / НД.')
+            raise Stop(f"УЗК: для выпуска по марке {part['mark']} ({part['profile']}) требуется ГОСТ / НД. "
+                       f"{reason} Откройте «Фактические результаты».",
+                       diagnostic_code='GEOMETRY',mark=part['mark'],profile=part['profile'])
+
+
 def joint_dimensions(length,thickness):
-    return f"L={length.replace('.',',')}х{thickness.replace('.',',')} мм"
+    return f"L={format_uzk_length(length)}х{thickness.replace('.',',')} мм"
 
 
 def joint_text(record):

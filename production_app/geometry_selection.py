@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from profiles_stage4.model import normalize_profile,profile_family_matches
 from .automatic_acts import (_approved_rows,geometry_workbook_issue,manual_geometry_issue,
-                             PROFILE_READ_ERRORS,requires_geometry_catalog,catalogue_round_pipe,
+                             PROFILE_READ_ERRORS,requires_geometry_catalog,
                              geometry_profile_key,round_pipe_dimensions)
 from .storage import Stop,sha
 
@@ -61,14 +61,14 @@ class GeometrySelection:
         if not str(profile or '').strip():return ''  # no invented profile
         options=self.options(profile)
         chosen=self.confirmed_standard(mark,profile) or saved_standard
-        if not options:
-            if not chosen and catalogue_round_pipe(self.known,profile):
-                return ''
+        explicit_round=round_pipe_dimensions(profile) is not None
+        if explicit_round and not chosen:
+            return ''
+        if not options and not explicit_round:
             raise Stop('Марка '+mark+': профиль '+profile+' отсутствует в утверждённом Профили.xlsx.')
         if chosen and chosen not in options:
             raise Stop('Изменился источник Профили.xlsx: сохранённый ГОСТ «'+chosen+
                        '» для профиля '+profile+' (марка '+mark+') больше недопустим. Проверьте источник и явно выберите ГОСТ заново.')
-        allow_default=allow_default and round_pipe_dimensions(profile) is None
         return chosen or (options[0] if allow_default or len(options)==1 else '')
 
     def manual_standard(self,row,*,require_choice=True):
@@ -77,9 +77,9 @@ class GeometrySelection:
         profile=str(row.get('profile') or '').strip()
         options=self.options(profile) if profile else []
         chosen=self.confirmed_standard(mark,profile)
+        if not chosen and round_pipe_dimensions(profile):
+            return ''
         if not options:
-            if not chosen and catalogue_round_pipe(self.known,profile):
-                return ''
             raise manual_geometry_issue(row,'Нет применимого ГОСТ / НД в утверждённом Профили.xlsx.')
         if chosen in options:
             return chosen

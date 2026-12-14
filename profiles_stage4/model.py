@@ -152,7 +152,7 @@ def frequency_angle(thickness):
     return {'frequency_mhz': 5 if s < 12 else 2.5, 'angle_degrees': 70 if s < 12 else 65}
 
 
-def calculate_uzk(result):
+def calculate_uzk(result, *, exact_lengths=False):
     if result.get('status') not in ('FOUND', 'FOUND_PREFERRED'):
         raise ProfileError('UZK requires resolved lookup')
     row = result['profile']
@@ -173,7 +173,8 @@ def calculate_uzk(result):
     for length, thickness, part in values:
         key = Decimal(str(thickness))
         item = groups.setdefault(key, {'L': 0, 'S': thickness, 'parts': [], **frequency_angle(thickness)})
-        item['L'] = number(str(Decimal(str(item['L'])) + length))
+        total = Decimal(str(item['L'])) + length
+        item['L'] = total if exact_lengths else number(str(total))
         item['parts'].append(part)
     return {'status': 'CALCULATED', 'rule': rule, 'scope': 'ONE_ITEM', 'rows': list(groups.values())}
 

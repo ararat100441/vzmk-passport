@@ -159,7 +159,7 @@ class ReportGeometry(unittest.TestCase):
             self.assertEqual(headers[-1],'Расчётная геометрия')
             self.assertEqual(len(rows),2 if owner else 1)
             self.assertEqual(rows[0][:3],('M',2,2))
-            self.assertEqual(rows[0][-1],'L=75х8 мм; L=155х6 мм')
+            self.assertEqual(rows[0][-1],'L=75,00х8 мм; L=155,00х6 мм')
             if owner:
                 self.assertEqual(rows[0][3:5],('Ожидает подтверждения владельца',''))
                 self.assertEqual(rows[1][:5],('Z',1,0,'НЕ ТРЕБУЕТСЯ','План УЗК по текущей отгрузке: 0 шт.'))
@@ -178,8 +178,8 @@ class ReportGeometry(unittest.TestCase):
         self.assertEqual(row[0],'M')
         total,manual,registered=row[1].splitlines()
         self.assertEqual(total,'Швеллер 16П; 3 шт.')
-        self.assertEqual(manual,'L=75х8 мм')
-        self.assertEqual(registered,'L=155х6 мм')
+        self.assertEqual(manual,'L=75,00х8 мм')
+        self.assertEqual(registered,'L=155,00х6 мм')
 
     def test_exact_first_form_keeps_distinct_groups_when_one_row_is_full(self):
         parts=[]
@@ -197,7 +197,7 @@ class ReportGeometry(unittest.TestCase):
         groups=[line for row in body for line in row.cells[1].text.splitlines()]
         self.assertEqual(len(groups),12)
         self.assertEqual(groups,
-                         [text for n in range(6) for text in (f'L={120+n}х5 мм',f'L={240+n}х8,4 мм')])
+                         [text for n in range(6) for text in (f'L={120+n},00х5 мм',f'L={240+n},00х8,4 мм')])
         legacy=[{k:v for k,v in row.items() if k not in ('control_source','control_quantity')}
                 for row in parts]
         with self.assertRaises(Stop):_normalize_design(legacy,allow_group_rows=True)

@@ -184,7 +184,7 @@ class FirstPassportCopiedFields(unittest.TestCase):
         row=d.tables[0].rows[5]
         self.assertEqual(row.cells[0].text,'Бп2-1')
         self.assertEqual(row.cells[1].text,
-                         'L=1280х5 мм\nL=1024х8,4 мм')
+                         'L=1280,00х5 мм\nL=1024,00х8,4 мм')
         self.assertEqual(row.cells[2].text,row.cells[1].text)
         self.assertEqual(row.cells[4].text,'20.10.2026')
         self.assertEqual(row.cells[5].text,'5\n5')
@@ -215,7 +215,7 @@ class FirstPassportCopiedFields(unittest.TestCase):
         d=Document(out)
         self.assertEqual(len(d.tables[0].rows),7)
         self.assertEqual(d.tables[0].rows[6].cells[0].text,'Бп2-19')
-        self.assertEqual(d.tables[0].rows[6].cells[1].text,'L=500х6 мм')
+        self.assertEqual(d.tables[0].rows[6].cells[1].text,'L=500,00х6 мм')
 
     def test_no_reuse_old_date_if_new_date_missing(self):
         with self.assertRaisesRegex(Stop,'Дата акта'):
